@@ -30,7 +30,8 @@ android {
 
     defaultConfig {
         applicationId = "ai.bldtrack.avidus_product"
-        minSdk = flutter.minSdkVersion
+        // flutter_edge_ai_litertlm (on-device assistant) requires Android 11+.
+        minSdk = 30
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

@@ -12,7 +12,9 @@ import '../../../core/widgets/motion.dart';
 import '../../app/app_shell.dart';
 import '../../org/org_session.dart';
 import '../services/pms_services.dart';
+import '../utils/approvals_inbox_utils.dart';
 import '../utils/dpr_format.dart';
+import '../utils/labour_attendance_utils.dart';
 import '../utils/site_options.dart';
 import '../widgets/pickers.dart';
 import '../widgets/pms_widgets.dart';
@@ -436,6 +438,65 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
                                   icon: Icons.calendar_month_rounded,
                                   color: AppTheme.accent,
                                   onTap: () => context.go('/pms/dpr'),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (approvalsInboxTypesForContext(context).isNotEmpty) ...[
+                            EntranceItem(
+                              index: 6,
+                              child: PressScale(
+                                child: ModernListCard(
+                                  title: 'Actions required',
+                                  subtitle: 'Cross-module approval inbox',
+                                  icon: Icons.inbox_rounded,
+                                  color: AppTheme.accent,
+                                  onTap: () => context.go('/pms/actions'),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (context.watch<OrgSession>().canUseSubmodule('project_management', 'attendance') &&
+                              (canLabourAttendance(context, 'read') || canLabourAttendance(context, 'create'))) ...[
+                            EntranceItem(
+                              index: 6,
+                              child: PressScale(
+                                child: ModernListCard(
+                                  title: 'Site attendance',
+                                  subtitle: 'Daily labour sheets per site',
+                                  icon: Icons.groups_rounded,
+                                  color: AppTheme.info,
+                                  onTap: () => context.go('/pms/attendance'),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (context.watch<OrgSession>().canUseSubmodule('project_management', 'documents') &&
+                              canDocument(context, 'read')) ...[
+                            EntranceItem(
+                              index: 6,
+                              child: PressScale(
+                                child: ModernListCard(
+                                  title: 'Documents',
+                                  subtitle: 'Folders, revisions and status',
+                                  icon: Icons.folder_rounded,
+                                  color: AppTheme.brand,
+                                  onTap: () => context.go('/pms/documents'),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (context.watch<OrgSession>().canUseSubmodule('project_management', 'quality') &&
+                              (canSnag(context, 'read') || canQualityChecklist(context, 'read'))) ...[
+                            EntranceItem(
+                              index: 6,
+                              child: PressScale(
+                                child: ModernListCard(
+                                  title: 'Quality',
+                                  subtitle: 'Snags, inspections and checklists',
+                                  icon: Icons.verified_user_rounded,
+                                  color: AppTheme.success,
+                                  onTap: () => context.go('/pms/quality'),
                                 ),
                               ),
                             ),

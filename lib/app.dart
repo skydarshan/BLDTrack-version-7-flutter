@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import 'core/network/api_client.dart';
 import 'core/storage/token_storage.dart';
 import 'core/theme/app_theme.dart';
+import 'features/ai/services/ai_chat_controller.dart';
+import 'features/ai/services/ai_model_manager.dart';
 import 'features/app/app_services.dart';
 import 'features/app/splash_screen.dart';
 import 'features/auth/providers/auth_provider.dart';
@@ -32,6 +34,8 @@ class _AvidusAppState extends State<AvidusApp> {
   late final AppRouterRefresh _routerRefresh;
   late final GoRouter _router;
   late final PushNotificationService _push;
+  late final AiModelManager _aiModels;
+  late final AiChatController _aiChat;
 
   @override
   void initState() {
@@ -64,6 +68,13 @@ class _AvidusAppState extends State<AvidusApp> {
     _router = createAppRouter(_authProvider, _orgSession, _routerRefresh);
     _push = PushNotificationService(_appServices.notifications);
     _push.attachRouter(_router);
+    _aiModels = AiModelManager();
+    _aiChat = AiChatController(
+      models: _aiModels,
+      services: _appServices,
+      org: _orgSession,
+      auth: _authProvider,
+    );
     _authProvider.addListener(_syncPush);
     _syncPush();
     _authProvider.bootstrap().then((_) => _orgSession.bootstrap());
@@ -80,6 +91,8 @@ class _AvidusAppState extends State<AvidusApp> {
   @override
   void dispose() {
     _authProvider.removeListener(_syncPush);
+    _aiChat.dispose();
+    _aiModels.dispose();
     _push.dispose();
     _routerRefresh.dispose();
     super.dispose();
@@ -92,6 +105,8 @@ class _AvidusAppState extends State<AvidusApp> {
         ChangeNotifierProvider<AuthProvider>.value(value: _authProvider),
         ChangeNotifierProvider<OrgSession>.value(value: _orgSession),
         ChangeNotifierProvider<PushNotificationService>.value(value: _push),
+        ChangeNotifierProvider<AiModelManager>.value(value: _aiModels),
+        ChangeNotifierProvider<AiChatController>.value(value: _aiChat),
         Provider<AppServices>.value(value: _appServices),
         Provider<PmsServices>.value(value: _pmsServices),
         Provider<SettingsApis>.value(value: _settingsApis),
