@@ -8,8 +8,12 @@ const moduleCatalog = {
     'tasks',
     'task_progress',
     'dpr',
+    'attendance',
     'structure',
     'progress_model',
+    'quality',
+    'documents',
+    'drawings',
   ],
 };
 
@@ -35,8 +39,12 @@ const submoduleLabels = {
   'tasks': 'Tasks',
   'task_progress': 'Task progress',
   'dpr': 'Daily progress',
+  'attendance': 'Site attendance',
   'structure': 'Project Structure',
   'progress_model': 'Progress Model',
+  'quality': 'Quality',
+  'documents': 'Documents',
+  'drawings': 'Drawings',
 };
 
 /// Suggested helper text from the project-structure guide.
@@ -177,6 +185,12 @@ const workspacePermissionModules = {
     'contractor',
     'projectstructure',
     'projectmodel',
+    'labourtrade',
+    'labourattendance',
+    'qualitychecklist',
+    'snag',
+    'document',
+    'drawing',
   ],
 };
 

@@ -163,6 +163,12 @@ class SettingsNav {
       permission: 'contractor',
     ),
     SettingsNavItem(
+      path: '/pms/settings/labour-trades',
+      label: 'Labour trades',
+      icon: Icons.groups_outlined,
+      permission: 'labourtrade',
+    ),
+    SettingsNavItem(
       path: '/pms/settings/activities',
       label: 'Activities',
       icon: Icons.task_alt_outlined,

@@ -1,7 +1,7 @@
-import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../core/org/org_modules.dart';
+import '../features/ai/screens/ai_chat_screen.dart';
 import '../features/app/app_shell.dart';
 import '../features/auth/providers/auth_provider.dart';
 import '../features/auth/screens/login_screen.dart';
@@ -12,7 +12,12 @@ import '../features/dmr/screens/dmr_screens.dart';
 import '../features/inventory/screens/inventory_screens.dart';
 import '../features/org/org_session.dart';
 import '../features/platform/screens/platform_screens.dart';
+import '../features/pms/screens/approvals_inbox_screen.dart';
 import '../features/pms/screens/dpr_approvals_screen.dart';
+import '../features/pms/screens/documents_screens.dart';
+import '../features/pms/screens/labour_attendance_screens.dart';
+import '../features/pms/screens/labour_trades_screen.dart';
+import '../features/pms/screens/quality_screens.dart';
 import '../features/pms/screens/dpr_detail_screen.dart';
 import '../features/pms/screens/dpr_editor_screen.dart';
 import '../features/pms/screens/dpr_reports_screen.dart';
@@ -89,6 +94,7 @@ GoRouter createAppRouter(
         path: '/dashboard',
         redirect: (_, _) => workspaceHomePath(orgSession.workspace),
       ),
+      GoRoute(path: '/ai', builder: (_, _) => const AiChatScreen()),
       ShellRoute(
         builder: (context, state, child) => AppShell(child: child),
         routes: [
@@ -251,6 +257,24 @@ GoRouter createAppRouter(
             builder: (_, state) => TaskFormScreen(taskId: state.pathParameters['id']),
           ),
           GoRoute(path: '/pms/approvals', builder: (_, _) => const TaskApprovalsScreen()),
+          GoRoute(path: '/pms/actions', builder: (_, _) => const ApprovalsInboxScreen()),
+          GoRoute(path: '/pms/attendance', builder: (_, _) => const LabourAttendanceListScreen()),
+          GoRoute(path: '/pms/attendance/new', builder: (_, _) => const LabourAttendanceEditorScreen()),
+          GoRoute(path: '/pms/attendance/approvals', builder: (_, _) => const LabourAttendanceApprovalsScreen()),
+          GoRoute(
+            path: '/pms/attendance/:id',
+            builder: (_, state) => LabourAttendanceEditorScreen(
+              sheetId: state.pathParameters['id'],
+            ),
+          ),
+          GoRoute(path: '/pms/documents', builder: (_, _) => const DocumentsBrowserScreen()),
+          GoRoute(
+            path: '/pms/documents/:id',
+            builder: (_, state) => DocumentDetailScreen(
+              documentId: state.pathParameters['id']!,
+            ),
+          ),
+          GoRoute(path: '/pms/quality', builder: (_, _) => const QualityHubScreen()),
           GoRoute(path: '/pms/templates', builder: (_, _) => const TemplatesListScreen()),
           GoRoute(path: '/pms/templates/new', builder: (_, _) => const TemplateFormScreen()),
           GoRoute(
@@ -272,6 +296,7 @@ GoRouter createAppRouter(
           GoRoute(path: '/pms/settings/sites', builder: (_, _) => const SitesScreen()),
           GoRoute(path: '/pms/settings/site-staff', builder: (_, _) => const SiteStaffScreen()),
           GoRoute(path: '/pms/settings/contractors', builder: (_, _) => const ContractorsScreen()),
+          GoRoute(path: '/pms/settings/labour-trades', builder: (_, _) => const LabourTradesScreen()),
           GoRoute(path: '/pms/settings/activities', builder: (_, _) => const ActivitiesScreen()),
           GoRoute(path: '/pms/settings/sub-activities', builder: (_, _) => const SubActivitiesScreen()),
           GoRoute(path: '/pms/settings/uoms', builder: (_, _) => const UomsScreen()),

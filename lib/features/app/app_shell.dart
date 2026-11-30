@@ -7,10 +7,13 @@ import '../../core/org/org_modules.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/modern_widgets.dart';
 import '../../core/widgets/motion.dart';
+import '../ai/widgets/ai_brand_mark.dart';
 import '../auth/providers/auth_provider.dart';
 import '../org/org_session.dart';
 import '../platform/services/push_notification_service.dart';
+import '../pms/utils/approvals_inbox_utils.dart';
 import '../pms/utils/dpr_format.dart';
+import '../pms/utils/labour_attendance_utils.dart';
 
 class AppShell extends StatelessWidget {
   const AppShell({super.key, required this.child});
@@ -95,12 +98,26 @@ class AppShell extends StatelessWidget {
     // Must match ModernBottomNav: 68 bar + 12 pad + system gesture inset.
     final navClearance =
         80 + MediaQuery.paddingOf(context).bottom;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return Scaffold(
       extendBody: true,
-      body: Padding(
-        padding: EdgeInsets.only(bottom: navClearance),
-        child: child,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: navClearance),
+              child: child,
+            ),
+          ),
+          if (!keyboardOpen)
+            Positioned(
+              right: 16,
+              // Sits above the 56px "+" button many screens place at endFloat.
+              bottom: navClearance + 84,
+              child: AiAssistantFab(onPressed: () => context.push('/ai')),
+            ),
+        ],
       ),
       bottomNavigationBar: ModernBottomNav(
         selectedIndex: index,
@@ -600,6 +617,11 @@ class MoreHubScreen extends StatelessWidget {
     _MoreTile('Task Approvals', Icons.verified_rounded, '/pms/approvals', 4, 'project_management', 'task_progress'),
     _MoreTile('Daily Reports', Icons.calendar_month_rounded, '/pms/dpr', 5, 'project_management', 'dpr'),
     _MoreTile('DPR Approvals', Icons.fact_check_rounded, '/pms/dpr/approvals', 6, 'project_management', 'dpr'),
+    _MoreTile('Actions required', Icons.inbox_rounded, '/pms/actions', 8, null, null),
+    _MoreTile('Site attendance', Icons.groups_rounded, '/pms/attendance', 9, 'project_management', 'attendance'),
+    _MoreTile('Attendance approvals', Icons.how_to_reg_rounded, '/pms/attendance/approvals', 10, 'project_management', 'attendance'),
+    _MoreTile('Documents', Icons.folder_rounded, '/pms/documents', 11, 'project_management', 'documents'),
+    _MoreTile('Quality', Icons.verified_user_rounded, '/pms/quality', 12, 'project_management', 'quality'),
     _MoreTile('Notifications', Icons.notifications_active_rounded, '/notifications', 5, null, null),
     _MoreTile('Plans & Payments', Icons.credit_card_rounded, '/billing', 6, null, null),
     _MoreTile('Settings & Masters', Icons.settings_suggest_rounded, '/pms/settings', 7, null, null),
@@ -613,6 +635,15 @@ class MoreHubScreen extends StatelessWidget {
       if (!org.canUseSubmodule(t.module!, t.submodule!)) return false;
       if (t.path == '/pms/dpr') return canDpr(context, 'read');
       if (t.path == '/pms/dpr/approvals') return canAccessDprApprovals(context);
+      if (t.path == '/pms/attendance') {
+        return canLabourAttendance(context, 'read') || canLabourAttendance(context, 'create');
+      }
+      if (t.path == '/pms/attendance/approvals') return canAccessLabourAttendanceApprovals(context);
+      if (t.path == '/pms/documents') return canDocument(context, 'read');
+      if (t.path == '/pms/quality') {
+        return canSnag(context, 'read') || canQualityChecklist(context, 'read');
+      }
+      if (t.path == '/pms/actions') return approvalsInboxTypesForContext(context).isNotEmpty;
       return true;
     }).toList();
 
