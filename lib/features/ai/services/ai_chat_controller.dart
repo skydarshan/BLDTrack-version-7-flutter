@@ -10,6 +10,7 @@ import '../../app/app_services.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../org/org_session.dart';
 import '../models/ai_chat_message.dart';
+import '../tools/ai_direct_reply.dart';
 import '../tools/ai_intent.dart';
 import '../tools/ai_toolbox.dart';
 import 'ai_chat_history_store.dart';
@@ -35,7 +36,11 @@ class AiChatController extends ChangeNotifier {
   final AiChatHistoryStore _store;
 
   static const _maxToolTurns = 6;
-  static const _maxOutputTokens = 900;
+  static const _maxToolTurnsWithPrefetch = 1;
+  static const _maxOutputTokens = 480;
+  static const _maxOutputTokensEnriched = 320;
+  static const _replyTimeout = Duration(seconds: 120);
+  static const _streamUiInterval = Duration(milliseconds: 120);
 
   final List<AiChatMessage> _messages = [];
   String? _userId;
@@ -45,6 +50,9 @@ class AiChatController extends ChangeNotifier {
   bool _busy = false;
   bool _stopRequested = false;
   String? _activity;
+  Timer? _streamUiTimer;
+  String? _streamReplyId;
+  String _streamPendingText = '';
 
   List<AiChatMessage> get messages => List.unmodifiable(_messages);
   bool get busy => _busy;
@@ -52,15 +60,46 @@ class AiChatController extends ChangeNotifier {
   /// Short "Checking your tasks…" line while a tool runs.
   String? get activity => _activity;
 
-  /// Loads the signed-in user's saved transcript (once per user).
+  /// Binds the signed-in user for send/persist (does not load old messages).
   Future<void> bindUser() async {
     final id = _auth.user?.id;
-    if (id == null || id.isEmpty || id == _userId) return;
+    if (id == null || id.isEmpty) return;
     _userId = id;
+  }
+
+  /// Fresh AI home each time the chat screen opens.
+  Future<void> beginScreenSession() async {
+    final id = _auth.user?.id;
+    if (id == null || id.isEmpty) return;
+    _userId = id;
+    if (_busy) {
+      _stopRequested = true;
+      try {
+        await _chat?.stopGeneration();
+      } catch (_) {}
+      _busy = false;
+    }
+    _activity = null;
+    _messages.clear();
+    notifyListeners();
+  }
+
+  /// Brings back the last saved on-device transcript (menu action).
+  Future<void> restoreSavedConversation() async {
+    await bindUser();
+    final id = _userId;
+    if (id == null) return;
     _messages
       ..clear()
       ..addAll(await _store.load(id));
     notifyListeners();
+  }
+
+  Future<bool> hasSavedConversation() async {
+    final id = _auth.user?.id;
+    if (id == null || id.isEmpty) return false;
+    final saved = await _store.load(id);
+    return saved.isNotEmpty;
   }
 
   Future<void> send(String rawText) async {
@@ -89,37 +128,55 @@ class AiChatController extends ChangeNotifier {
 
     final reply = StringBuffer();
     try {
-      final chat = await _ensureChat();
-      if (chat == null) {
-        throw StateError(_models.error ?? 'The assistant model is not ready.');
-      }
-      await _trimContextIfNeeded(chat);
-      final prompt = await _withAppData(text);
-      await chat.addQueryChunk(Message.text(text: prompt, isUser: true));
+      _toolbox = AiToolbox(services: _services, org: _org, user: _auth.user);
+      final prefetch = await _withAppData(text);
 
-      var hitCap = false;
-      await for (final chunk in chat.generateChatResponseWithTools(
-        onToolCall: _runTool,
-        maxToolTurns: _maxToolTurns,
-        isCancelled: () => _stopRequested,
-        onMaxToolTurns: () => hitCap = true,
-      )) {
-        if (chunk is TextResponse) {
-          reply.write(chunk.token);
-          _activity = null;
-          _replace(replyId, _clean(reply.toString()));
+      if (prefetch.instant != null) {
+        _activity = null;
+        _replace(replyId, prefetch.instant!);
+      } else {
+        final chat = await _ensureChat(prefetch.enriched);
+        if (chat == null) {
+          throw StateError(_models.error ?? 'The assistant model is not ready.');
+        }
+        await _trimContextIfNeeded(chat);
+        await chat.addQueryChunk(Message.text(text: prefetch.prompt, isUser: true));
+
+        var hitCap = false;
+        await _streamReply(
+          chat: chat,
+          replyId: replyId,
+          reply: reply,
+          maxToolTurns: prefetch.enriched ? _maxToolTurnsWithPrefetch : _maxToolTurns,
+          onMaxToolTurns: () => hitCap = true,
+        ).timeout(_replyTimeout);
+        _flushStreamUi(force: true);
+        if (_clean(reply.toString()).isEmpty) {
+          _replace(
+            replyId,
+            hitCap
+                ? 'I could not finish looking that up. Please ask in a simpler way.'
+                : _stopRequested
+                    ? 'Stopped.'
+                    : 'I don\'t have an answer for that.',
+          );
         }
       }
-      if (_clean(reply.toString()).isEmpty) {
-        _replace(
-          replyId,
-          hitCap
-              ? 'I could not finish looking that up. Please ask in a simpler way.'
-              : _stopRequested
-                  ? 'Stopped.'
-                  : 'I don\'t have an answer for that.',
-        );
-      }
+    } on TimeoutException {
+      _stopRequested = true;
+      try {
+        await _chat?.stopGeneration();
+      } catch (_) {}
+      final partial = _clean(reply.toString());
+      _replace(
+        replyId,
+        partial.isNotEmpty
+            ? '$partial\n\n_(Reply timed out on this phone — try a shorter question.)_'
+            : 'This answer is taking too long on your phone (over 2 minutes). '
+                'Close other apps and try again, or tap **Give me my overview**.',
+        isError: partial.isEmpty,
+      );
+      await _dropChat();
     } catch (e) {
       final partial = _clean(reply.toString());
       _replace(
@@ -172,8 +229,9 @@ class AiChatController extends ChangeNotifier {
 
   // ---------------------------------------------------------------------------
 
-  Future<InferenceChat?> _ensureChat() async {
-    final toolbox = AiToolbox(services: _services, org: _org, user: _auth.user);
+  Future<InferenceChat?> _ensureChat([bool enrichedPrompt = false]) async {
+    final toolbox = _toolbox ?? AiToolbox(services: _services, org: _org, user: _auth.user);
+    _toolbox = toolbox;
     final signature = '${_auth.user?.id}|${_org.workspace}|'
         '${toolbox.tools.map((t) => t.name).join(',')}';
     if (_chat != null && signature == _toolSignature) return _chat;
@@ -190,9 +248,10 @@ class AiChatController extends ChangeNotifier {
       modelType: model.modelType,
       tools: toolbox.tools,
       supportsFunctionCalls: true,
-      temperature: 0.3,
-      topK: 40,
-      maxOutputTokens: _maxOutputTokens,
+      temperature: 0.25,
+      topK: 32,
+      maxOutputTokens:
+          enrichedPrompt ? _maxOutputTokensEnriched : _maxOutputTokens,
       systemInstruction: _systemPrompt(),
     );
     _chat = chat;
@@ -203,26 +262,83 @@ class AiChatController extends ChangeNotifier {
     return chat;
   }
 
+  Future<void> _streamReply({
+    required InferenceChat chat,
+    required String replyId,
+    required StringBuffer reply,
+    required int maxToolTurns,
+    required void Function() onMaxToolTurns,
+  }) async {
+    await for (final chunk in chat.generateChatResponseWithTools(
+      onToolCall: _runTool,
+      maxToolTurns: maxToolTurns,
+      isCancelled: () => _stopRequested,
+      onMaxToolTurns: onMaxToolTurns,
+    )) {
+      if (chunk is TextResponse) {
+        reply.write(chunk.token);
+        _activity = null;
+        _replaceStreaming(replyId, _clean(reply.toString()));
+      }
+    }
+  }
+
   /// Attaches the data a plain data question needs, fetched by the app, so
   /// the answer doesn't depend on the model choosing to call a tool.
-  Future<String> _withAppData(String question) async {
+  Future<({String prompt, bool enriched, String? instant})> _withAppData(
+    String question,
+  ) async {
     final intent = AiIntent.detect(question);
     final toolbox = _toolbox;
-    if (intent == null || toolbox == null) return question;
-    _activity = intent.team
-        ? 'Finding the project team…'
-        : 'Checking ${intent.area.replaceAll('_', ' ')}…';
+    if (intent == null || toolbox == null) {
+      return (prompt: question, enriched: false, instant: null);
+    }
+    _activity = switch (intent.area) {
+      AiIntent.personalPending => 'Checking pending approvals…',
+      _ when intent.team => 'Finding the project team…',
+      _ => 'Checking ${intent.area.replaceAll('_', ' ')}…',
+    };
     notifyListeners();
     final lookups = await toolbox.prefetch(intent, question);
-    if (lookups.isEmpty) return question;
+    if (lookups.isEmpty) {
+      return (prompt: question, enriched: false, instant: null);
+    }
+    final instant = AiDirectReply.fromPrefetch(intent, lookups);
+    if (instant != null) {
+      return (prompt: question, enriched: true, instant: instant);
+    }
     final data = [
       for (final (call, result) in lookups) '$call => ${jsonEncode(result)}',
     ].join('\n');
     _activity = 'Thinking…';
     notifyListeners();
-    return '$question\n\n'
+    final prompt = '$question\n\n'
         '[BldTrack data fetched for this question. Answer from it directly; '
         'call a tool only if something else is needed.]\n$data';
+    return (prompt: prompt, enriched: true, instant: null);
+  }
+
+  void _replaceStreaming(String id, String text) {
+    _streamReplyId = id;
+    _streamPendingText = text;
+    if (_streamUiTimer != null) return;
+    _streamUiTimer = Timer(_streamUiInterval, () {
+      _streamUiTimer = null;
+      final pendingId = _streamReplyId;
+      if (pendingId == null) return;
+      _replace(pendingId, _streamPendingText);
+    });
+  }
+
+  void _flushStreamUi({bool force = false}) {
+    if (!force && _streamUiTimer != null) return;
+    _streamUiTimer?.cancel();
+    _streamUiTimer = null;
+    final pendingId = _streamReplyId;
+    if (pendingId != null) {
+      _replace(pendingId, _streamPendingText);
+    }
+    _streamReplyId = null;
   }
 
   Future<Map<String, dynamic>> _runTool(FunctionCallResponse call) async {
@@ -339,6 +455,7 @@ Rules:
 
   @override
   void dispose() {
+    _streamUiTimer?.cancel();
     _auth.removeListener(_onAuthChanged);
     _chat?.close().catchError((Object _) {});
     super.dispose();

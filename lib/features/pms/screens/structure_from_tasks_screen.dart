@@ -4,6 +4,7 @@ import '../../../core/theme/app_theme.dart';
 import '../utils/structure_errors.dart';
 import '../utils/structure_from_tasks.dart';
 import '../widgets/pms_widgets.dart';
+import '../widgets/structure_form_widgets.dart';
 
 /// Preview, then build buildings and floors from task titles.
 ///
@@ -101,24 +102,14 @@ class _StructureFromTasksScreenState extends State<StructureFromTasksScreen> {
   @override
   Widget build(BuildContext context) {
     final plan = _plan;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Build from tasks'),
-        leading: IconButton(
-          tooltip: 'Close',
-          onPressed: _busy ? null : () => Navigator.pop(context),
-          icon: const Icon(Icons.close),
-        ),
-      ),
-      body: Column(
-        children: [
-          if (_loading || _busy) const LinearProgressIndicator(minHeight: 2),
-          Expanded(
-            child: ListView(
+    return StructureFlowScaffold(
+      title: 'Build from task titles',
+      subtitle: fromTasksHelp,
+      busy: _loading || _busy,
+      onClose: () => Navigator.pop(context),
+      body: ListView(
               padding: AppTheme.formPadding,
               children: [
-                Text(fromTasksHelp, style: Theme.of(context).textTheme.bodyMedium),
-                const SizedBox(height: 16),
                 if (_error != null)
                   ErrorBanner(
                     message: _error!,
@@ -130,6 +121,8 @@ class _StructureFromTasksScreenState extends State<StructureFromTasksScreen> {
                     child: Center(child: CircularProgressIndicator()),
                   ),
                 if (plan != null) ...[
+                  _FromTasksStats(plan: plan),
+                  const SizedBox(height: 12),
                   Text(
                     fromTasksSummary(plan),
                     key: const Key('from-tasks-summary'),
@@ -154,34 +147,68 @@ class _StructureFromTasksScreenState extends State<StructureFromTasksScreen> {
                 ],
               ],
             ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: plan == null
-          ? null
-          : SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      plan.canCommit
-                          ? 'Nothing is saved until you build the structure.'
-                          : 'Nothing new to add. Tasks that already have a link are left unchanged.',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppTheme.muted),
-                    ),
-                    const SizedBox(height: 8),
-                    FilledButton(
-                      key: const Key('from-tasks-build'),
-                      onPressed: _busy || !plan.canCommit ? null : _commit,
-                      child: Text(_busy ? 'Working…' : 'Build'),
-                    ),
-                  ],
-                ),
-              ),
+      footer: plan == null
+          ? StructureFlowFooter(
+              hint: '',
+              primaryLabel: 'Close',
+              secondaryLabel: 'Cancel',
+              onPrimary: () => Navigator.pop(context),
+              onSecondary: () => Navigator.pop(context),
+            )
+          : StructureFlowFooter(
+              primaryButtonKey: const Key('from-tasks-build'),
+              hint: plan.canCommit
+                  ? 'Nothing is saved until you build the structure.'
+                  : 'Nothing new to add. Tasks that already have a link are left unchanged.',
+              primaryLabel: _busy
+                  ? 'Working…'
+                  : (plan.canCommit ? 'Build structure' : 'Nothing to add'),
+              secondaryLabel: 'Cancel',
+              primaryEnabled: plan.canCommit && !_busy,
+              onSecondary: _busy ? null : () => Navigator.pop(context),
+              onPrimary: _busy || !plan.canCommit ? null : _commit,
             ),
+    );
+  }
+}
+
+class _FromTasksStats extends StatelessWidget {
+  const _FromTasksStats({required this.plan});
+
+  final FromTasksPlan plan;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget cell(String value, String label) {
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+          decoration: BoxDecoration(
+            color: AppTheme.card,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppTheme.border),
+          ),
+          child: Column(
+            children: [
+              Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 2),
+              Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        cell('${plan.buildingsNew}', 'New\nbuildings'),
+        const SizedBox(width: 8),
+        cell('${plan.floorsNew}', 'New\nfloors'),
+        const SizedBox(width: 8),
+        cell('${plan.tasksToLink}', 'Tasks to\nlink'),
+        const SizedBox(width: 8),
+        cell('${plan.tasksAlreadyLinked}', 'Already\nlinked'),
+      ],
     );
   }
 }

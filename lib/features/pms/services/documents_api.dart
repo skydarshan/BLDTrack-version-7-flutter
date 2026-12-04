@@ -153,4 +153,44 @@ class DocumentsApi {
     final res = await _client.post<Map<String, dynamic>>('/documents/$id/status', data: data);
     return unwrapDataMap(res.data);
   }
+
+  Future<List<Map<String, dynamic>>> pins(String id, String revisionId) async {
+    final res = await _client.get<Map<String, dynamic>>(
+      '/documents/$id/revisions/$revisionId/pins',
+    );
+    final data = unwrapDataMap(res.data);
+    final list = data['pins'];
+    return list is List ? asMapList(list) : asMapList(unwrapDataList(res.data));
+  }
+
+  Future<Map<String, dynamic>> createPin(
+    String id,
+    String revisionId,
+    Map<String, dynamic> data,
+  ) async {
+    final res = await _client.post<Map<String, dynamic>>(
+      '/documents/$id/revisions/$revisionId/pins',
+      data: data,
+    );
+    return unwrapDataMap(res.data);
+  }
+
+  Future<Map<String, dynamic>> updatePin(
+    String id,
+    String revisionId,
+    String pinId,
+    Map<String, dynamic> data,
+  ) async {
+    final res = await _client.patch<Map<String, dynamic>>(
+      '/documents/$id/revisions/$revisionId/pins/$pinId',
+      data: data,
+    );
+    return unwrapDataMap(res.data);
+  }
+
+  Future<void> removePin(String id, String revisionId, String pinId) async {
+    await _client.delete<Map<String, dynamic>>(
+      '/documents/$id/revisions/$revisionId/pins/$pinId',
+    );
+  }
 }

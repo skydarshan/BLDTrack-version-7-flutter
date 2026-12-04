@@ -3,11 +3,17 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/utils/client_id.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../settings/utils/permissions.dart';
 import '../services/pms_services.dart';
+import '../utils/constraints.dart';
+import 'project_constraints_screen.dart';
 import '../utils/site_access.dart';
 import '../utils/pms_constants.dart';
+import '../utils/pms_media_upload.dart';
 import '../widgets/media_widgets.dart';
 import '../widgets/pickers.dart';
 import '../widgets/pms_widgets.dart';
@@ -42,6 +48,9 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   List<PendingFile> _pendingMedia = [];
   List<OptionItem> _users = const [];
   bool _commentsLocked = false;
+  String? _progressClientId;
+  Map<String, dynamic>? _linked;
+  int _constraintReload = 0;
 
   @override
   void initState() {
@@ -62,6 +71,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         api.tasks.getProgress(widget.taskId),
         api.masters.listUsers().catchError((_) => <Map<String, dynamic>>[]),
         api.tasks.listComments(widget.taskId).catchError((_) => <Map<String, dynamic>>[]),
+        api.links.fetch('task', widget.taskId).catchError((_) => <String, dynamic>{}),
       ]);
       if (!mounted) return;
       final task = results[0] as Map<String, dynamic>;
@@ -73,7 +83,9 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         _progress = progress.items as List<Map<String, dynamic>>;
         _users = mapToOptions(results[2] as List<Map<String, dynamic>>);
         _comments = results[3] as List<Map<String, dynamic>>;
+        _linked = results[4] as Map<String, dynamic>;
         _commentsLocked = commentsLocked;
+        _constraintReload += 1;
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -90,6 +102,16 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         _loading = false;
       });
     }
+  }
+
+  bool _canRaiseConstraint(Map<String, dynamic>? task) {
+    final perms = Permissions(context.read<AuthProvider>().user);
+    return canRaiseTaskConstraint(
+      task,
+      userId: context.read<AuthProvider>().user?.id,
+      canCreate: perms.can('projectconstraint', 'create'),
+      isSuperAdmin: perms.isSuperAdmin,
+    );
   }
 
   void _fail(ApiException e) {
@@ -203,14 +225,22 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       return;
     }
     try {
+      final uploadIds = await uploadPendingAsDirect(
+        context: context,
+        files: files,
+        purpose: 'task_media',
+        links: {'task': widget.taskId},
+      );
       await context.read<PmsServices>().tasks.submitProgress(
             widget.taskId,
             {
               'progress_added': added,
+              'client_id': _progressClientId ??= newClientId(),
+              if (uploadIds.isNotEmpty) 'upload_ids': uploadIds,
               if (remarksCtrl.text.trim().isNotEmpty)
                 'remarks': remarksCtrl.text.trim(),
             },
-            files: files.map((f) => f.toEntry()).toList(),
+            files: uploadIds.isEmpty ? files.map((f) => f.toEntry()).toList() : const [],
           );
       if (!mounted) return;
       showPmsSnack(context, 'Progress logged');
@@ -478,9 +508,16 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       _mediaError = null;
     });
     try {
+      final uploadIds = await uploadPendingAsDirect(
+        context: context,
+        files: _pendingMedia,
+        purpose: 'task_media',
+        links: {'task': widget.taskId},
+      );
       await context.read<PmsServices>().tasks.addMedia(
             widget.taskId,
-            files: _pendingMedia.map((f) => f.toEntry()).toList(),
+            payload: uploadIds.isNotEmpty ? {'upload_ids': uploadIds} : null,
+            files: uploadIds.isEmpty ? _pendingMedia.map((f) => f.toEntry()).toList() : const [],
           );
       if (!mounted) return;
       showPmsSnack(context, 'Media uploaded');
@@ -600,6 +637,22 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                               const SizedBox(height: 12),
                               Text(task?['description']?.toString() ?? ''),
                               const SizedBox(height: 12),
+                              if (task?['expected_progress'] is num)
+                                Text(
+                                  'Plan progress today: ${task!['expected_progress']}%',
+                                  style: const TextStyle(color: AppTheme.muted),
+                                ),
+                              if (task?['delayed_by_days'] is num && (task!['delayed_by_days'] as num) > 0)
+                                Text(
+                                  'Delayed by ${task['delayed_by_days']} days',
+                                  style: const TextStyle(color: AppTheme.danger, fontWeight: FontWeight.w600),
+                                ),
+                              if (task?['actual_start'] != null || task?['actual_end'] != null)
+                                Text(
+                                  'Actual: ${formatDate(task?['actual_start'])} → ${formatDate(task?['actual_end'])}',
+                                  style: const TextStyle(color: AppTheme.muted),
+                                ),
+                              const SizedBox(height: 8),
                               Text(
                                 'Project: ${labelOf(task?['project'])}',
                                 style: const TextStyle(color: AppTheme.muted),
@@ -706,9 +759,36 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                             onPressed: _changeStatus,
                             child: const Text('Edit status'),
                           ),
+                          if (_canRaiseConstraint(task))
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final raised = await showRaiseConstraintSheet(context, task!);
+                                if (raised && mounted) {
+                                  setState(() => _constraintReload += 1);
+                                }
+                              },
+                              icon: const Icon(Icons.report_gmailerrorred_outlined, size: 18),
+                              label: const Text('Raise constraint'),
+                            ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      if (_linked != null && _linked!.isNotEmpty) ...[
+                        const Text(
+                          'Linked records',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final entry in _linked!.entries)
+                          if (entry.value is List && (entry.value as List).isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                '${entry.key}: ${(entry.value as List).length} linked',
+                                style: const TextStyle(color: AppTheme.muted),
+                              ),
+                            ),
+                        const SizedBox(height: 12),
+                      ],
                       const Text(
                         'Progress history',
                         style: TextStyle(
@@ -811,6 +891,15 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                         onRemove: _removeMedia,
                         busy: _mediaBusy,
                       ),
+                      if (idOf(task?['project']) != null) ...[
+                        const SizedBox(height: 20),
+                        ProjectConstraintsPanel(
+                          projectId: idOf(task?['project'])!,
+                          taskId: widget.taskId,
+                          embedded: true,
+                          reloadToken: _constraintReload,
+                        ),
+                      ],
                     ],
                   ),
                 ),

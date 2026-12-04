@@ -1,3 +1,6 @@
+import 'package:dio/dio.dart';
+
+import '../../../core/config/api_config.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_helpers.dart';
 
@@ -19,14 +22,45 @@ class StructureApi {
       queryParameters: {
         if (includeModel) 'include_model': true,
       },
+      options: includeModel
+          ? Options(
+              receiveTimeout: const Duration(seconds: 90),
+              sendTimeout: ApiConfig.connectTimeout,
+            )
+          : null,
     );
     return unwrapDataMap(res.data);
   }
 
   /// GET /projects/:id/structure/:nodeId/tasks
-  Future<Map<String, dynamic>> nodeTasks(String projectId, String nodeId) async {
+  Future<Map<String, dynamic>> nodeTasks(
+    String projectId,
+    String nodeId, {
+    bool compact = false,
+  }) async {
     final res = await _client.get<Map<String, dynamic>>(
       '/projects/$projectId/structure/$nodeId/tasks',
+      queryParameters: {
+        if (compact) 'compact': 1,
+      },
+    );
+    return unwrapDataMap(res.data);
+  }
+
+  /// GET /projects/:id/structure/grid — Phase 1 mobile default (§7.2).
+  Future<Map<String, dynamic>> grid(
+    String projectId, {
+    String? buildingId,
+    String? asOf,
+    bool compact = true,
+  }) async {
+    final res = await _client.get<Map<String, dynamic>>(
+      '/projects/$projectId/structure/grid',
+      queryParameters: {
+        if (buildingId != null && buildingId.isNotEmpty) 'building': buildingId,
+        if (asOf != null && asOf.isNotEmpty) 'as_of': asOf,
+        if (compact) 'compact': 1,
+      },
     );
     return unwrapDataMap(res.data);
   }

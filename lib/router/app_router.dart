@@ -1,5 +1,7 @@
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../core/config/mobile_feature_flags.dart';
 import '../core/org/org_modules.dart';
 import '../features/ai/screens/ai_chat_screen.dart';
 import '../features/app/app_shell.dart';
@@ -11,17 +13,21 @@ import '../features/dmr/screens/dmr_finance_screens.dart';
 import '../features/dmr/screens/dmr_screens.dart';
 import '../features/inventory/screens/inventory_screens.dart';
 import '../features/org/org_session.dart';
+import '../features/platform/screens/notification_preferences_screen.dart';
 import '../features/platform/screens/platform_screens.dart';
+import '../features/platform/screens/profile_screen.dart';
 import '../features/pms/screens/approvals_inbox_screen.dart';
+import '../features/pms/screens/document_detail_screen.dart';
+import '../features/pms/screens/documents_screens.dart' hide DocumentDetailScreen;
 import '../features/pms/screens/dpr_approvals_screen.dart';
-import '../features/pms/screens/documents_screens.dart';
-import '../features/pms/screens/labour_attendance_screens.dart';
-import '../features/pms/screens/labour_trades_screen.dart';
-import '../features/pms/screens/quality_screens.dart';
 import '../features/pms/screens/dpr_detail_screen.dart';
 import '../features/pms/screens/dpr_editor_screen.dart';
 import '../features/pms/screens/dpr_reports_screen.dart';
+import '../features/pms/screens/labour_attendance_screens.dart';
+import '../features/pms/screens/labour_trades_screen.dart';
 import '../features/pms/screens/pms_home_screen.dart';
+import '../features/pms/screens/progress_hub_screen.dart';
+import '../features/pms/screens/quality_hub_screen.dart';
 import '../features/pms/screens/project_detail_screen.dart';
 import '../features/pms/screens/project_form_screen.dart';
 import '../features/pms/screens/projects_list_screen.dart';
@@ -94,13 +100,25 @@ GoRouter createAppRouter(
         path: '/dashboard',
         redirect: (_, _) => workspaceHomePath(orgSession.workspace),
       ),
-      GoRoute(path: '/ai', builder: (_, _) => const AiChatScreen()),
+      GoRoute(
+        path: '/ai',
+        pageBuilder: (context, state) => MaterialPage<void>(
+          key: state.pageKey,
+          fullscreenDialog: true,
+          child: const AiChatScreen(),
+        ),
+      ),
       ShellRoute(
         builder: (context, state, child) => AppShell(child: child),
         routes: [
           GoRoute(path: '/home', builder: (_, _) => const ProcurementHomeScreen()),
           GoRoute(path: '/more', builder: (_, _) => const MoreHubScreen()),
           GoRoute(path: '/notifications', builder: (_, _) => const NotificationsScreen()),
+          GoRoute(
+            path: '/notification-preferences',
+            builder: (_, _) => const NotificationPreferencesScreen(),
+          ),
+          GoRoute(path: '/profile', builder: (_, _) => const ProfileScreen()),
           GoRoute(path: '/billing', builder: (_, _) => const BillingScreen()),
 
           GoRoute(path: '/procurement/rr', builder: (_, _) => const RrListScreen()),
@@ -200,24 +218,48 @@ GoRouter createAppRouter(
             path: '/inventory/transfers/:id',
             builder: (_, state) => TransferDetailScreen(id: state.pathParameters['id']!),
           ),
-          GoRoute(
-            path: '/inventory/transfers/:id/edit',
-            builder: (_, state) => TransferCreateScreen(transferId: state.pathParameters['id']),
-          ),
           GoRoute(path: '/inventory/scrap', builder: (_, _) => const ScrapListScreen()),
           GoRoute(path: '/inventory/scrap/new', builder: (_, _) => const ScrapCreateScreen()),
           GoRoute(
             path: '/inventory/scrap/:id',
             builder: (_, state) => ScrapDetailScreen(id: state.pathParameters['id']!),
           ),
-          GoRoute(
-            path: '/inventory/scrap/:id/edit',
-            builder: (_, state) => ScrapCreateScreen(recordId: state.pathParameters['id']),
-          ),
 
-          GoRoute(path: '/pms', builder: (_, _) => const PmsHomeScreen()),
+          GoRoute(path: '/pms', redirect: (_, _) => '/pms/home'),
+          GoRoute(path: '/pms/home', builder: (_, _) => const PmsHomeScreen()),
+          GoRoute(
+            path: '/pms/progress',
+            redirect: (_, _) =>
+                MobileFeatureFlags.progressHubEnabled ? null : '/pms/home',
+            builder: (_, _) => const ProgressHubScreen(),
+          ),
+          GoRoute(path: '/pms/quality', builder: (_, _) => const QualityHubScreen()),
+          GoRoute(
+            path: '/pms/actions',
+            redirect: (_, _) =>
+                MobileFeatureFlags.approvalsInboxEnabled ? null : '/pms/home',
+            builder: (_, _) => const ApprovalsInboxScreen(),
+          ),
+          GoRoute(path: '/pms/documents', builder: (_, _) => const DocumentsBrowserScreen()),
+          GoRoute(
+            path: '/pms/documents/:id',
+            builder: (_, state) => DocumentDetailScreen(
+              documentId: state.pathParameters['id']!,
+            ),
+          ),
           GoRoute(path: '/pms/dpr', builder: (_, _) => const DprReportsScreen()),
           GoRoute(path: '/pms/dpr/approvals', builder: (_, _) => const DprApprovalsScreen()),
+          GoRoute(path: '/pms/attendance', builder: (_, _) => const LabourAttendanceListScreen()),
+          GoRoute(path: '/pms/attendance/new', builder: (_, _) => const LabourAttendanceEditorScreen()),
+          GoRoute(
+            path: '/pms/attendance/approvals',
+            builder: (_, _) => const LabourAttendanceApprovalsScreen(),
+          ),
+          GoRoute(
+            path: '/pms/attendance/:id',
+            builder: (_, state) =>
+                LabourAttendanceEditorScreen(sheetId: state.pathParameters['id']),
+          ),
           GoRoute(
             path: '/pms/dpr/:id/edit',
             builder: (_, state) => DprEditorScreen(reportId: state.pathParameters['id']),
@@ -231,6 +273,14 @@ GoRouter createAppRouter(
           GoRoute(
             path: '/pms/projects/:id',
             builder: (_, state) => ProjectDetailScreen(projectId: state.pathParameters['id']!),
+          ),
+          GoRoute(
+            path: '/pms/projects/:id/constraints',
+            builder: (_, state) => ProjectDetailScreen(
+              projectId: state.pathParameters['id']!,
+              initialTab: 'constraints',
+              openConstraintId: state.uri.queryParameters['open'] ?? '',
+            ),
           ),
           GoRoute(
             path: '/pms/projects/:id/edit',
@@ -256,25 +306,18 @@ GoRouter createAppRouter(
             path: '/pms/tasks/:id/edit',
             builder: (_, state) => TaskFormScreen(taskId: state.pathParameters['id']),
           ),
-          GoRoute(path: '/pms/approvals', builder: (_, _) => const TaskApprovalsScreen()),
-          GoRoute(path: '/pms/actions', builder: (_, _) => const ApprovalsInboxScreen()),
-          GoRoute(path: '/pms/attendance', builder: (_, _) => const LabourAttendanceListScreen()),
-          GoRoute(path: '/pms/attendance/new', builder: (_, _) => const LabourAttendanceEditorScreen()),
-          GoRoute(path: '/pms/attendance/approvals', builder: (_, _) => const LabourAttendanceApprovalsScreen()),
           GoRoute(
-            path: '/pms/attendance/:id',
-            builder: (_, state) => LabourAttendanceEditorScreen(
-              sheetId: state.pathParameters['id'],
-            ),
+            path: '/pms/task-ready',
+            redirect: (_, _) => '/pms/approvals?step=ready',
           ),
-          GoRoute(path: '/pms/documents', builder: (_, _) => const DocumentsBrowserScreen()),
           GoRoute(
-            path: '/pms/documents/:id',
-            builder: (_, state) => DocumentDetailScreen(
-              documentId: state.pathParameters['id']!,
-            ),
+            path: '/pms/approvals',
+            builder: (_, state) {
+              final step = state.uri.queryParameters['step'];
+              final tab = step == 'final' ? 1 : 0;
+              return TaskApprovalsScreen(initialTab: tab);
+            },
           ),
-          GoRoute(path: '/pms/quality', builder: (_, _) => const QualityHubScreen()),
           GoRoute(path: '/pms/templates', builder: (_, _) => const TemplatesListScreen()),
           GoRoute(path: '/pms/templates/new', builder: (_, _) => const TemplateFormScreen()),
           GoRoute(

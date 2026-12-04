@@ -109,6 +109,81 @@ void main() {
     expect(sent['tasks'], isTrue);
   });
 
+  test('save verify fails when API omits submodule keys the editor had on', () {
+    const sent = {
+      'project_management': {
+        'enabled': true,
+        'submodules': {
+          'tasks': true,
+          'structure': true,
+          'progress_model': true,
+        },
+      },
+    };
+    const returned = {
+      'project_management': {
+        'enabled': true,
+        'submodules': {
+          'tasks': true,
+        },
+      },
+    };
+    expect(
+      droppedPmsEntitlementSubmodules(sent, returned),
+      containsAll(['Project Structure', 'Progress Model']),
+    );
+  });
+
+  test('save payload keeps all five PM catalog submodules', () {
+    final raw = {
+      'project_management': {
+        'enabled': true,
+        'submodules': {'tasks': true, 'projects': true},
+      },
+    };
+    final edited = normalizeOrgModules(raw);
+    final pm = Map<String, dynamic>.from(edited['project_management'] as Map);
+    final subs = Map<String, dynamic>.from(pm['submodules'] as Map);
+    for (final key in ['structure', 'progress_model', 'quality', 'documents', 'drawings']) {
+      subs[key] = true;
+    }
+    pm['submodules'] = subs;
+    edited['project_management'] = pm;
+
+    final payload = modulesPayloadForServer(edited: edited, rawStored: raw);
+    final sent = (payload['project_management'] as Map)['submodules'] as Map;
+    expect(sent['structure'], isTrue);
+    expect(sent['progress_model'], isTrue);
+    expect(sent['quality'], isTrue);
+    expect(sent['documents'], isTrue);
+    expect(sent['drawings'], isTrue);
+  });
+
+  test('save verify still errors when API returns explicit false', () {
+    const sent = {
+      'project_management': {
+        'enabled': true,
+        'submodules': {
+          'structure': true,
+          'quality': true,
+        },
+      },
+    };
+    const returned = {
+      'project_management': {
+        'enabled': true,
+        'submodules': {
+          'structure': false,
+          'quality': false,
+        },
+      },
+    };
+    expect(
+      droppedPmsEntitlementSubmodules(sent, returned),
+      containsAll(['Project Structure', 'Quality']),
+    );
+  });
+
   test('save payload keeps submodule keys the API returned', () {
     final raw = {
       'project_management': {

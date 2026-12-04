@@ -8,9 +8,10 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
-        android:label="BldTrack PMS"
+        android:label="BldTrack"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
         <!-- GPU inference for the on-device assistant: lets the OpenCL loader
              reach the vendor driver; without these LiteRT-LM falls back to CPU. -->
         <uses-native-library android:name="libvndksupport.so" android:required="false"/>

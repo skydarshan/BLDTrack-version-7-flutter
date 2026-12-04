@@ -1,8 +1,10 @@
 import '../../../core/network/api_client.dart';
 import 'approvals_api.dart';
+import 'constraints_api.dart';
 import 'dashboard_api.dart';
 import 'documents_api.dart';
 import 'labour_api.dart';
+import 'links_api.dart';
 import 'masters_api.dart';
 import 'project_templates_api.dart';
 import 'dpr_api.dart';
@@ -26,7 +28,9 @@ class PmsServices {
         documents = DocumentsApi(client),
         quality = QualityApi(client),
         approvals = ApprovalsApi(client),
-        uploads = UploadsApi(client);
+        uploads = UploadsApi(client),
+        constraints = ConstraintsApi(client),
+        links = LinksApi(client);
 
   final DashboardApi dashboard;
   final ProjectsApi projects;
@@ -40,4 +44,6 @@ class PmsServices {
   final QualityApi quality;
   final ApprovalsApi approvals;
   final UploadsApi uploads;
+  final ConstraintsApi constraints;
+  final LinksApi links;
 }

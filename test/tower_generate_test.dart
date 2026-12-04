@@ -8,6 +8,7 @@ void main() {
     final write = towerGenerateBody(
       name: 'Tower A',
       code: 'A',
+      buildingCategory: 'Residential',
       basementsText: '1',
       groundFloor: true,
       floorsText: '12',
@@ -27,7 +28,7 @@ void main() {
 
     expect(write.isValid, isTrue);
     expect(write.payload, {
-      'building': {'name': 'Tower A', 'code': 'A'},
+      'building': {'name': 'Tower A', 'code': 'A', 'category': 'Residential'},
       'basements': 1,
       'ground_floor': true,
       'floors': 12,
@@ -48,6 +49,7 @@ void main() {
     final write = towerGenerateBody(
       name: 'Tower B',
       code: '  ',
+      buildingCategory: '',
       basementsText: '',
       groundFloor: true,
       floorsText: '0',
@@ -69,7 +71,7 @@ void main() {
     expect(write.payload!['building'], {'name': 'Tower B'});
     expect(write.payload!.containsKey('unit_floors'), isFalse);
     expect(write.payload!.containsKey('unit_category'), isFalse);
-    expect(write.payload!.containsKey('code_pattern'), isFalse);
+    expect(write.payload!['code_pattern'], towerCodePatternDefault);
     expect(write.payload!.containsKey('common_areas'), isFalse);
     expect(write.payload!.containsKey('floor_height'), isFalse);
     expect(write.payload!.containsKey('footprint'), isFalse);
@@ -143,6 +145,7 @@ void main() {
     final write = towerGenerateBody(
       name: '',
       code: 'ABCDEFGHIJKLMNOPQRSTU',
+      buildingCategory: '',
       basementsText: '11',
       groundFloor: true,
       floorsText: '201',
@@ -163,19 +166,20 @@ void main() {
     expect(write.isValid, isFalse);
     expect(write.errors['name'], 'Building name is required');
     expect(write.errors['code'], contains('20'));
-    expect(write.errors['basements'], contains('0 and 10'));
-    expect(write.errors['floors'], contains('0 and 200'));
-    expect(write.errors['units_per_floor'], contains('0 and 60'));
-    expect(write.errors['common_areas'], contains('20'));
-    expect(write.errors['staircases'], contains('whole number'));
-    expect(write.errors['floor_height'], contains('0.5'));
-    expect(write.errors['depth'], 'Width and depth are both required');
+    expect(write.errors['basements'], contains('0 to 10'));
+    expect(write.errors['floors'], contains('0 to 200'));
+    expect(write.errors['units_per_floor'], contains('0 to 60'));
+    expect(write.errors['common_areas'], contains('20 common areas'));
+    expect(write.errors['staircases'], contains('0 to 20'));
+    expect(write.errors['floor_height'], contains('0.5 to 50'));
+    expect(write.errors['footprint_depth'], 'Width and depth are both required');
   });
 
   test('unit range is checked only when the floor has units', () {
     final write = towerGenerateBody(
       name: 'Tower A',
       code: 'A',
+      buildingCategory: '',
       basementsText: '0',
       groundFloor: true,
       floorsText: '12',
@@ -193,8 +197,7 @@ void main() {
       depthText: '',
     );
 
-    expect(write.errors['unit_from'], 'From level cannot be above to level');
-    expect(write.errors['unit_to'], 'From level cannot be above to level');
+    expect(write.errors['unit_to'], 'To must be at or above From');
   });
 
   test('default pattern turns floor 5 unit 3 into 503A', () {
@@ -343,19 +346,17 @@ void main() {
     );
 
     FilledButton createButton() {
-      return tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Create'));
+      return tester.widget<FilledButton>(find.byType(FilledButton));
     }
 
     expect(createButton().onPressed, isNull);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Preview'));
     await tester.pump();
     expect(previewed, isNull);
-    expect(find.text('Building name is required'), findsWidgets);
 
     await tester.enterText(find.byKey(const Key('tower-name')), 'Tower A');
     await tester.enterText(find.byKey(const Key('tower-code')), 'A');
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Preview'));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
 
     expect(previewed?['building'], {'name': 'Tower A', 'code': 'A'});
@@ -374,7 +375,7 @@ void main() {
     expect(find.text('101A'), findsOneWidget);
     expect(createButton().onPressed, isNotNull);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Create'));
+    await tester.tap(find.byType(FilledButton));
     await tester.pumpAndSettle();
     expect(created?['building'], {'name': 'Tower A', 'code': 'A'});
   });
@@ -407,18 +408,18 @@ void main() {
     );
 
     await tester.enterText(find.byKey(const Key('tower-name')), 'Tower A');
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Preview'));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
 
     expect(find.text('Tower A already exists'), findsWidgets);
     expect(find.text(towerClashHint), findsWidgets);
-    final blocked = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Create'));
+    final blocked = tester.widget<FilledButton>(find.byType(FilledButton));
     expect(blocked.onPressed, isNull);
 
     await tester.enterText(find.byKey(const Key('tower-name')), 'Tower B');
     await tester.pump();
     expect(find.text('Tower A already exists'), findsNothing);
-    final stale = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Create'));
+    final stale = tester.widget<FilledButton>(find.byType(FilledButton));
     expect(stale.onPressed, isNull);
     expect(previews, 1);
   });

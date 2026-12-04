@@ -63,6 +63,18 @@ class ProjectTemplatesApi {
     return unwrapDataMap(res.data);
   }
 
+  /// POST /project-templates/:id/apply-to-structure
+  Future<Map<String, dynamic>> applyToStructure(
+    String id,
+    Map<String, dynamic> data,
+  ) async {
+    final res = await _client.post<Map<String, dynamic>>(
+      '/project-templates/$id/apply-to-structure',
+      data: data,
+    );
+    return unwrapDataMap(res.data);
+  }
+
   Future<Map<String, dynamic>> clone(
     String id, [
     Map<String, dynamic> data = const {},

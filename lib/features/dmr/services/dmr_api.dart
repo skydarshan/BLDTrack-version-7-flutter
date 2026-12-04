@@ -1,4 +1,5 @@
 import '../../../core/network/api_client.dart';
+import '../../../core/network/unsupported_backend.dart';
 import '../../../core/network/api_helpers.dart';
 
 class DmrApi {
@@ -214,6 +215,10 @@ class DmrApi {
     Map<String, dynamic> data, {
     MultipartFileEntry? document,
   }) async {
+    ensureBackendSupported(
+      BackendCapability.imprestDmrUpdate,
+      actionLabel: 'Edit cash purchase',
+    );
     if (document != null) {
       final res = await _client.postNamedMultipart<Map<String, dynamic>>(
         '/imperest-dmr-entries/$id',
@@ -227,8 +232,13 @@ class DmrApi {
     return unwrapDataMap(res.data);
   }
 
-  Future<void> deleteImprest(String id) =>
-      _client.delete<Map<String, dynamic>>('/imperest-dmr-entries/$id');
+  Future<void> deleteImprest(String id) async {
+    ensureBackendSupported(
+      BackendCapability.imprestDmrDelete,
+      actionLabel: 'Delete cash purchase',
+    );
+    await _client.delete<Map<String, dynamic>>('/imperest-dmr-entries/$id');
+  }
 
   Future<Map<String, dynamic>> createImprest(
     Map<String, dynamic> payload, {

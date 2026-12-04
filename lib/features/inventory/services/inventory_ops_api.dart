@@ -143,11 +143,6 @@ class InventoryOpsApi {
     return unwrapDataMap(res.data);
   }
 
-  Future<Map<String, dynamic>> updateTransfer(String id, Map<String, dynamic> data) async {
-    final res = await _client.put<Map<String, dynamic>>('/inter-site-transfers/$id', data: data);
-    return unwrapDataMap(res.data);
-  }
-
   Future<void> deleteTransfer(String id) =>
       _client.delete<Map<String, dynamic>>('/inter-site-transfers/$id');
 
@@ -201,11 +196,6 @@ class InventoryOpsApi {
 
   Future<Map<String, dynamic>> createScrap(Map<String, dynamic> data) async {
     final res = await _client.post<Map<String, dynamic>>('/scrapes', data: data);
-    return unwrapDataMap(res.data);
-  }
-
-  Future<Map<String, dynamic>> updateScrap(String id, Map<String, dynamic> data) async {
-    final res = await _client.put<Map<String, dynamic>>('/scrapes/$id', data: data);
     return unwrapDataMap(res.data);
   }
 

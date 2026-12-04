@@ -11,18 +11,22 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/modern_widgets.dart';
 import '../../../core/widgets/motion.dart';
 import '../../../core/utils/list_query.dart';
+import '../approvals_inbox_badge.dart';
 import '../services/pms_services.dart';
 import '../widgets/pms_widgets.dart';
 
 class TaskApprovalsScreen extends StatefulWidget {
-  const TaskApprovalsScreen({super.key});
+  const TaskApprovalsScreen({super.key, this.initialTab = 0});
+
+  /// `0` = Step 1 (ready for completion), `1` = Step 2 (final approval).
+  final int initialTab;
 
   @override
   State<TaskApprovalsScreen> createState() => _TaskApprovalsScreenState();
 }
 
 class _TaskApprovalsScreenState extends State<TaskApprovalsScreen> {
-  int _tabIndex = 0;
+  late int _tabIndex = widget.initialTab.clamp(0, 1);
 
   final _searchCtrl = TextEditingController();
   Timer? _debounce;
@@ -209,6 +213,9 @@ class _TaskApprovalsScreenState extends State<TaskApprovalsScreen> {
       if (!mounted) return;
       showPmsSnack(context, 'Updated');
       await _load(reset: true);
+      if (mounted) {
+        unawaited(context.read<ApprovalsInboxBadge>().refresh());
+      }
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
     }

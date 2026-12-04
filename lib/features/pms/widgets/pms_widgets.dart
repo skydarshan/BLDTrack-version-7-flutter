@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/unsupported_backend.dart';
+
 import '../../../core/network/api_helpers.dart';
 import '../../../core/theme/app_theme.dart';
 
@@ -399,6 +401,50 @@ Future<void> showPmsSnack(
     ),
   );
   return Future.value();
+}
+
+Future<void> notifyUnsupportedBackend(
+  BuildContext context, {
+  String? actionLabel,
+}) {
+  final prefix = actionLabel?.trim();
+  final message = prefix == null || prefix.isEmpty
+      ? kUnsupportedBackendMessage
+      : '$prefix: $kUnsupportedBackendMessage';
+  return showPmsSnack(context, message, error: true);
+}
+
+/// Banner for screens that should stay read-only until the API is available.
+class UnsupportedBackendBanner extends StatelessWidget {
+  const UnsupportedBackendBanner({super.key, this.actionLabel});
+
+  final String? actionLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = actionLabel == null || actionLabel!.trim().isEmpty
+        ? kUnsupportedBackendMessage
+        : '$actionLabel: $kUnsupportedBackendMessage';
+    return Card(
+      color: AppTheme.danger.withValues(alpha: 0.08),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.cloud_off_outlined, color: AppTheme.danger, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                text,
+                style: const TextStyle(color: AppTheme.danger, fontSize: 13, height: 1.35),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 Future<void> showSavedConfirmation(BuildContext context, String message) {

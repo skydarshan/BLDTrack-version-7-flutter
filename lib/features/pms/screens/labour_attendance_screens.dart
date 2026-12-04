@@ -17,6 +17,10 @@ import '../utils/dpr_format.dart';
 import '../utils/labour_attendance_utils.dart';
 import '../utils/site_options.dart';
 import '../widgets/pickers.dart';
+import '../utils/labour_attendance_import.dart';
+import '../utils/labour_attendance_list_export.dart';
+import '../widgets/master_csv_import_sheet.dart';
+import '../widgets/labour_attendance_desk_widgets.dart';
 import '../widgets/pms_widgets.dart';
 
 class LabourAttendanceListScreen extends StatefulWidget {
@@ -34,8 +38,13 @@ class _LabourAttendanceListScreenState extends State<LabourAttendanceListScreen>
   bool _hasMore = false;
   List<OptionItem> _sites = const [];
   String? _siteId;
-  String _siteLabel = 'All sites';
+  String _siteLabel = 'All assigned sites';
   String? _status;
+  String _statusLabel = 'All statuses';
+  DateTime? _dateFrom;
+  DateTime? _dateTo;
+  bool _exporting = false;
+  static const int _pageSize = 15;
 
   @override
   void initState() {
@@ -74,9 +83,11 @@ class _LabourAttendanceListScreenState extends State<LabourAttendanceListScreen>
     try {
       final res = await context.read<PmsServices>().labour.listAttendance({
         'page': _page,
-        'limit': 20,
+        'limit': _pageSize,
         'site': _siteId,
         'status': _status,
+        if (_dateFrom != null) 'date_from': apiDay(_dateFrom!),
+        if (_dateTo != null) 'date_to': apiDay(_dateTo!),
         'sortBy': 'attendance_date',
         'sortOrder': 'desc',
       });
@@ -99,7 +110,7 @@ class _LabourAttendanceListScreenState extends State<LabourAttendanceListScreen>
     final picked = await showOptionPicker(
       context,
       title: 'Site',
-      options: [const OptionItem(value: '', label: 'All sites'), ..._sites],
+      options: [const OptionItem(value: '', label: 'All assigned sites'), ..._sites],
       selected: _siteId ?? '',
     );
     if (picked == null) return;
@@ -108,6 +119,50 @@ class _LabourAttendanceListScreenState extends State<LabourAttendanceListScreen>
       _siteLabel = picked.label;
     });
     await _load(reset: true);
+  }
+
+  Future<void> _pickDate({required bool from}) async {
+    final initial = from ? (_dateFrom ?? DateTime.now()) : (_dateTo ?? DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked == null) return;
+    setState(() {
+      if (from) {
+        _dateFrom = picked;
+      } else {
+        _dateTo = picked;
+      }
+    });
+    await _load(reset: true);
+  }
+
+  Future<void> _clearDate({required bool from}) async {
+    setState(() {
+      if (from) {
+        _dateFrom = null;
+      } else {
+        _dateTo = null;
+      }
+    });
+    await _load(reset: true);
+  }
+
+  Future<void> _exportCsv() async {
+    if (!canLabourAttendance(context, 'read')) return;
+    setState(() => _exporting = true);
+    try {
+      if (_items.isEmpty) {
+        showPmsSnack(context, 'No sheets to export for these filters', error: true);
+        return;
+      }
+      await shareAttendanceListCsv(_items);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   Future<void> _pickStatus() async {
@@ -125,8 +180,21 @@ class _LabourAttendanceListScreenState extends State<LabourAttendanceListScreen>
       selected: _status ?? '',
     );
     if (picked == null) return;
-    setState(() => _status = picked.value.isEmpty ? null : picked.value);
+    setState(() {
+      _status = picked.value.isEmpty ? null : picked.value;
+      _statusLabel = picked.label;
+    });
     await _load(reset: true);
+  }
+
+  Future<void> _openSheet(String id) async {
+    final changed = await context.push('/pms/attendance/$id');
+    if (changed == true && mounted) await _load(reset: true);
+  }
+
+  Future<void> _newSheet() async {
+    final changed = await context.push('/pms/attendance/new');
+    if (changed == true && mounted) await _load(reset: true);
   }
 
   @override
@@ -145,111 +213,116 @@ class _LabourAttendanceListScreenState extends State<LabourAttendanceListScreen>
       );
     }
 
+    final showSiteColumn = _siteId == null || _siteId!.isEmpty;
+
     return Scaffold(
-      appBar: ModernAppBar(
-        title: 'Site attendance',
-        actions: [
-          if (canAccessLabourAttendanceApprovals(context))
-            PressScale(
-              child: IconButton(
-                tooltip: 'Approvals',
-                onPressed: () => context.push('/pms/attendance/approvals'),
-                icon: const Icon(Icons.fact_check_rounded),
-              ),
-            ),
-          if (_sites.length != 1)
-            PressScale(
-              child: IconButton(
-                tooltip: _siteLabel,
-                onPressed: _pickSite,
-                icon: const Icon(Icons.apartment_rounded),
-              ),
-            ),
-          PressScale(
-            child: IconButton(
-              tooltip: 'Status filter',
-              onPressed: _pickStatus,
-              icon: const Icon(Icons.filter_list_rounded),
-            ),
-          ),
-        ],
-      ),
-      floatingActionButton: canLabourAttendance(context, 'create')
-          ? FloatingActionButton(
-              onPressed: () async {
-                final changed = await context.push('/pms/attendance/new');
-                if (changed == true && mounted) _load(reset: true);
-              },
-              child: const Icon(Icons.add),
-            )
-          : null,
+      appBar: const ModernAppBar(title: 'Site attendance'),
       body: RefreshIndicator(
         onRefresh: () => _load(reset: true),
-        child: _loading && _items.isEmpty
-            ? const CenteredScrollLoader()
-            : CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  if (_error != null)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: ErrorBanner(message: _error!, onRetry: () => _load(reset: true)),
-                      ),
-                    ),
-                  if (_items.isEmpty && !_loading)
-                    const SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: EmptyState(message: 'No attendance sheets for these filters.'),
-                    )
-                  else
-                    SliverPadding(
-                      padding: AppTheme.pagePadding,
-                      sliver: SliverList(
-                        delegate: SliverChildBuilderDelegate(
-                          (context, i) {
-                            final row = _items[i];
-                            final id = idOf(row);
-                            final headcount = row['headcount_total'] ?? row['total_headcount'];
-                            return PressScale(
-                              enabled: id != null,
-                              child: ModernListCard(
-                                title: formatDprDate(row['attendance_date']),
-                                subtitle: [
-                                  dprSiteLabel(row['site']),
-                                  attendanceStatusLabel(row['status']?.toString()),
-                                  if (headcount != null) '$headcount workers',
-                                ].join(' · '),
-                                icon: Icons.groups_rounded,
-                                color: AppTheme.colorAt(i),
-                                trailing: StatusChip(status: row['status']?.toString()),
-                                onTap: id == null
-                                    ? null
-                                    : () async {
-                                        final changed = await context.push('/pms/attendance/$id');
-                                        if (changed == true && mounted) _load(reset: true);
-                                      },
-                              ),
-                            );
-                          },
-                          childCount: _items.length,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: AppTheme.pagePadding,
+          children: [
+            LabourAttendanceDeskHeader(
+              showApprovals: canAccessLabourAttendanceApprovals(context),
+              canExport: canLabourAttendance(context, 'read'),
+              canCreate: canLabourAttendance(context, 'create'),
+              exporting: _exporting,
+              onApprovals: () => context.push('/pms/attendance/approvals'),
+              onExport: _exportCsv,
+              onNewSheet: _newSheet,
+            ),
+            const SizedBox(height: 12),
+            LabourAttendanceFiltersCard(
+              siteLabel: _siteLabel,
+              fromLabel: _dateFrom == null ? 'dd-mm-yyyy' : formatCalendarDate(_dateFrom!),
+              toLabel: _dateTo == null ? 'dd-mm-yyyy' : formatCalendarDate(_dateTo!),
+              statusLabel: _statusLabel,
+              onSite: _pickSite,
+              onFrom: () async {
+                final action = await showModalBottomSheet<String>(
+                  context: context,
+                  builder: (ctx) => SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          title: const Text('Pick from date'),
+                          onTap: () => Navigator.pop(ctx, 'pick'),
                         ),
-                      ),
+                        if (_dateFrom != null)
+                          ListTile(
+                            title: const Text('Clear from date'),
+                            onTap: () => Navigator.pop(ctx, 'clear'),
+                          ),
+                      ],
                     ),
-                  if (_hasMore)
-                    SliverToBoxAdapter(
-                      child: Center(
-                        child: TextButton(
-                          onPressed: () {
+                  ),
+                );
+                if (action == 'pick') await _pickDate(from: true);
+                if (action == 'clear') await _clearDate(from: true);
+              },
+              onTo: () async {
+                final action = await showModalBottomSheet<String>(
+                  context: context,
+                  builder: (ctx) => SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          title: const Text('Pick to date'),
+                          onTap: () => Navigator.pop(ctx, 'pick'),
+                        ),
+                        if (_dateTo != null)
+                          ListTile(
+                            title: const Text('Clear to date'),
+                            onTap: () => Navigator.pop(ctx, 'clear'),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+                if (action == 'pick') await _pickDate(from: false);
+                if (action == 'clear') await _clearDate(from: false);
+              },
+              onStatus: _pickStatus,
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              ErrorBanner(message: _error!, onRetry: () => _load(reset: true)),
+            ],
+            const SizedBox(height: 12),
+            LabourAttendanceSheetsCard(
+              items: _items,
+              loading: _loading,
+              showSiteColumn: showSiteColumn,
+              onOpen: _openSheet,
+            ),
+            if (_hasMore)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Center(
+                  child: TextButton(
+                    onPressed: _loading
+                        ? null
+                        : () {
                             _page += 1;
                             _load();
                           },
-                          child: const Text('Load more'),
-                        ),
-                      ),
-                    ),
-                ],
+                    child: const Text('Load more'),
+                  ),
+                ),
               ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 4),
+              child: Text(
+                'Items per page: $_pageSize',
+                textAlign: TextAlign.end,
+                style: AppTheme.bodySmall.copyWith(color: AppTheme.muted, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -593,6 +666,41 @@ class _LabourAttendanceEditorScreenState extends State<LabourAttendanceEditorScr
     remarksCtrl.dispose();
   }
 
+  Future<void> _importLines() async {
+    if (!_editable || _siteId == null || _siteId!.isEmpty) {
+      showPmsSnack(context, 'Select a site first', error: true);
+      return;
+    }
+    final changed = await showMasterCsvImportSheet(
+      context,
+      title: 'Import attendance lines',
+      hint: 'Columns: ${labourAttendanceImportHeaders.join(', ')}',
+      onImport: (text) async {
+        final settings = context.read<SettingsApis>();
+        final contractorsRes = await settings.contractors.list({'page': 1, 'limit': 200});
+        final projectsRes = await context.read<PmsServices>().projects.list({
+          'page': 1,
+          'limit': 200,
+          'site': _siteId,
+        });
+        final mapped = mapAttendanceImportRecords(
+          text,
+          contractors: contractorsRes.items,
+          projects: projectsRes.items,
+        );
+        final err = validateImportLinesForApi(mapped.lines);
+        if (err != null && mapped.lines.isEmpty) {
+          return (issues: mapped.issues, imported: 0);
+        }
+        if (mapped.lines.isNotEmpty) {
+          setState(() => _lines = [..._lines, ...mapped.lines]);
+        }
+        return (issues: mapped.issues, imported: mapped.lines.length);
+      },
+    );
+    if (changed == true && mounted) showPmsSnack(context, 'Lines imported');
+  }
+
   Future<void> _pickSite() async {
     if (!_isNew) return;
     final picked = await showOptionPicker(
@@ -621,11 +729,12 @@ class _LabourAttendanceEditorScreenState extends State<LabourAttendanceEditorScr
 
   @override
   Widget build(BuildContext context) {
-    final title = _isNew ? 'New attendance' : 'Attendance sheet';
+    const title = 'Site attendance';
+    final headcount = totalAttendanceHeadcount(_lines);
     if (_loading) {
-      return Scaffold(
+      return const Scaffold(
         appBar: ModernAppBar(title: title),
-        body: const Center(child: CircularProgressIndicator()),
+        body: Center(child: CircularProgressIndicator()),
       );
     }
 
@@ -633,6 +742,15 @@ class _LabourAttendanceEditorScreenState extends State<LabourAttendanceEditorScr
       appBar: ModernAppBar(
         title: title,
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Center(
+              child: Text(
+                'Total: $headcount',
+                style: AppTheme.bodySmall.copyWith(color: AppTheme.muted),
+              ),
+            ),
+          ),
           if (!_isNew) StatusChip(status: _status),
         ],
       ),
@@ -694,6 +812,12 @@ class _LabourAttendanceEditorScreenState extends State<LabourAttendanceEditorScr
                     icon: const Icon(Icons.add_rounded),
                     label: const Text('Add line'),
                   ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _importLines,
+                    icon: const Icon(Icons.upload_file_rounded),
+                    label: const Text('Import CSV lines'),
+                  ),
                 ],
                 const SizedBox(height: 12),
                 TextField(
@@ -717,8 +841,13 @@ class _LabourAttendanceEditorScreenState extends State<LabourAttendanceEditorScr
                     if (canLabourAttendance(context, 'create') ||
                         canLabourAttendance(context, 'update'))
                       Expanded(
-                        child: OutlinedButton(
+                        child: FilledButton(
                           onPressed: _busy ? null : _save,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.accent.withValues(alpha: 0.15),
+                            foregroundColor: AppTheme.accent,
+                            elevation: 0,
+                          ),
                           child: const Text('Save draft'),
                         ),
                       ),
@@ -727,6 +856,7 @@ class _LabourAttendanceEditorScreenState extends State<LabourAttendanceEditorScr
                       Expanded(
                         child: FilledButton(
                           onPressed: _busy ? null : _submit,
+                          style: FilledButton.styleFrom(backgroundColor: AppTheme.success),
                           child: _busy
                               ? const SizedBox(
                                   width: 18,
@@ -763,7 +893,17 @@ class _LabourAttendanceApprovalsScreenState extends State<LabourAttendanceApprov
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load(reset: true));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  Future<void> _bootstrap() async {
+    await _load(reset: true);
+    if (!mounted) return;
+    final open = GoRouterState.of(context).uri.queryParameters['open'];
+    if (open != null && open.isNotEmpty) {
+      await context.push('/pms/attendance/$open');
+      if (mounted) _load(reset: true);
+    }
   }
 
   Future<void> _load({bool reset = false}) async {

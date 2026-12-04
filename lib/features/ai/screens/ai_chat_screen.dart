@@ -36,7 +36,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       context.read<AiModelManager>().ensureInitialized();
-      context.read<AiChatController>().bindUser().then((_) => _jumpToEnd());
+      context.read<AiChatController>().beginScreenSession();
     });
   }
 
@@ -147,6 +147,9 @@ class _AiChatScreenState extends State<AiChatScreen> {
     final chat = context.read<AiChatController>();
     final models = context.read<AiModelManager>();
     switch (value) {
+      case 'resume':
+        await chat.restoreSavedConversation();
+        _jumpToEnd();
       case 'clear':
         final ok = await confirmAction(
           context,
@@ -222,27 +225,42 @@ class _AiChatScreenState extends State<AiChatScreen> {
           ),
           actions: [
             if (chatReady)
-              PopupMenuButton<String>(
-                tooltip: 'More',
-                onSelected: _onMenu,
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: 'clear',
-                    child: ListTile(
-                      leading: Icon(Icons.delete_sweep_rounded),
-                      title: Text('Clear chat'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'delete_model',
-                    child: ListTile(
-                      leading: Icon(Icons.sd_card_alert_rounded),
-                      title: Text('Remove AI model'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                ],
+              FutureBuilder<bool>(
+                future: context.read<AiChatController>().hasSavedConversation(),
+                builder: (context, snap) {
+                  final canResume = snap.data == true;
+                  return PopupMenuButton<String>(
+                    tooltip: 'More',
+                    onSelected: _onMenu,
+                    itemBuilder: (_) => [
+                      if (canResume)
+                        const PopupMenuItem(
+                          value: 'resume',
+                          child: ListTile(
+                            leading: Icon(Icons.history_rounded),
+                            title: Text('Resume last chat'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      const PopupMenuItem(
+                        value: 'clear',
+                        child: ListTile(
+                          leading: Icon(Icons.delete_sweep_rounded),
+                          title: Text('Clear chat'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: 'delete_model',
+                        child: ListTile(
+                          leading: Icon(Icons.sd_card_alert_rounded),
+                          title: Text('Remove AI model'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
           ],
         ),

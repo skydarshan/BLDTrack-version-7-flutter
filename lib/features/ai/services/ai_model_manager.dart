@@ -118,10 +118,18 @@ class AiModelManager extends ChangeNotifier {
     _set(AiModelStatus.loading);
     try {
       await _install(model);
-      final runtime = await FlutterEdgeAi.getActiveModel(
-        maxTokens: model.contextTokens,
-        preferredBackend: PreferredBackend.gpu,
-      );
+      InferenceModel? runtime;
+      try {
+        runtime = await FlutterEdgeAi.getActiveModel(
+          maxTokens: model.contextTokens,
+          preferredBackend: PreferredBackend.gpu,
+        );
+      } catch (_) {
+        runtime = await FlutterEdgeAi.getActiveModel(
+          maxTokens: model.contextTokens,
+          preferredBackend: PreferredBackend.cpu,
+        );
+      }
       _runtime = runtime;
       _set(AiModelStatus.ready);
       return runtime;

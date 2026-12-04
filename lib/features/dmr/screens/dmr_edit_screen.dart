@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/network/unsupported_backend.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/list_query.dart';
@@ -244,6 +245,10 @@ class _DmrRecordEditScreenState extends State<DmrRecordEditScreen> {
   }
 
   Future<void> _save() async {
+    if (widget.kind == DmrEditKind.imprest && !BackendCapability.imprestDmrUpdate) {
+      await notifyUnsupportedBackend(context, actionLabel: 'Edit cash purchase');
+      return;
+    }
     final doc = _doc;
     if (doc == null) return;
     final items = <Map<String, dynamic>>[];
@@ -318,6 +323,22 @@ class _DmrRecordEditScreenState extends State<DmrRecordEditScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.kind == DmrEditKind.imprest && !BackendCapability.imprestDmrUpdate) {
+      return Scaffold(
+        appBar: AppBar(title: Text(_title)),
+        body: ListView(
+          padding: AppTheme.formPadding,
+          children: [
+            const UnsupportedBackendBanner(actionLabel: 'Edit cash purchase'),
+            const SizedBox(height: 16),
+            OutlinedButton(
+              onPressed: () => context.pop(),
+              child: const Text('Go back'),
+            ),
+          ],
+        ),
+      );
+    }
     final doc = _doc;
     final vendor = doc == null ? '' : vendorNamesOf(doc);
     return Scaffold(

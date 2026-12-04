@@ -86,7 +86,7 @@ class _AiAssistantFabState extends State<AiAssistantFab>
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: 'Open BldTrack AI assistant',
+      label: 'Open BldTrack AI assistant. Long press and drag to move the icon.',
       child: AnimatedBuilder(
         animation: _glow,
         builder: (context, child) {

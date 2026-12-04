@@ -1,6 +1,7 @@
 import 'package:avidus_product/features/ai/models/ai_chat_message.dart';
 import 'package:avidus_product/features/ai/models/ai_model_choice.dart';
 import 'package:avidus_product/features/ai/tools/ai_compact.dart';
+import 'package:avidus_product/features/ai/tools/ai_direct_reply.dart';
 import 'package:avidus_product/features/ai/tools/ai_intent.dart';
 import 'package:avidus_product/features/ai/widgets/ai_markdown.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -159,8 +160,40 @@ void main() {
     test('general questions are left to the model', () {
       expect(AiIntent.detect('Explain what a rate comparative is'), isNull);
       expect(AiIntent.detect('Draft a polite follow-up to a vendor'), isNull);
-      expect(AiIntent.detect('What is pending for me today?'), isNull);
     });
+
+    test('approval and pending-for-me chips prefetch live data', () {
+      expect(AiIntent.detect('What is pending for me today?')!.area, AiIntent.personalPending);
+      expect(AiIntent.detect('What is waiting for my approval?')!.area, AiIntent.personalPending);
+      expect(AiIntent.detect('Give me my overview')!.area, AiIntent.personalPending);
+    });
+  });
+
+  test('AiDirectReply formats approval answers without the on-device model', () {
+    final text = AiDirectReply.fromPrefetch(
+      const AiIntent(area: AiIntent.personalPending),
+      [
+        (
+          'get_my_overview()',
+          {'name': 'Ravi', 'today': '2026-12-02', 'unread_notifications': 2},
+        ),
+        (
+          'list_pending_approvals(area: all)',
+          {
+            'task_completions': {
+              'count': 1,
+              'items': [
+                {'task_name': 'Slab work', 'status': 'pending_approval', 'project_name': 'Tower A'},
+              ],
+            },
+          },
+        ),
+      ],
+    );
+    expect(text, isNotNull);
+    expect(text!, contains('Ravi'));
+    expect(text, contains('Slab work'));
+    expect(text, isNot(contains('Nothing is waiting for your approval')));
   });
 
   test('AiChatMessage survives a JSON round trip', () {

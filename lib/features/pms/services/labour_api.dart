@@ -78,6 +78,15 @@ class LabourApi {
     required String siteId,
     String? date,
   }) async {
+    final bundle = await dprPreviewBundle(siteId: siteId, date: date);
+    final rows = bundle['rows'] ?? bundle['labour'];
+    return rows is List ? asMapList(rows) : const [];
+  }
+
+  Future<Map<String, dynamic>> dprPreviewBundle({
+    required String siteId,
+    String? date,
+  }) async {
     final res = await _client.get<Map<String, dynamic>>(
       '$_attendance/dpr-preview',
       queryParameters: cleanQuery({
@@ -85,9 +94,7 @@ class LabourApi {
         if (date != null && date.isNotEmpty) 'date': date,
       }),
     );
-    final data = unwrapDataMap(res.data);
-    final rows = data['rows'] ?? data['labour'];
-    return rows is List ? asMapList(rows) : asMapList(unwrapDataList(res.data));
+    return unwrapDataMap(res.data);
   }
 
   Future<Map<String, dynamic>> createAttendance(Map<String, dynamic> data) async {

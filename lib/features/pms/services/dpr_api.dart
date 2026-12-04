@@ -186,4 +186,7 @@ class DprApi {
 
   Future<List<int>> exportPdf(String id) =>
       _client.downloadBytes('$_base/$id/pdf');
+
+  Future<List<int>> exportLabourPdf(String id) =>
+      _client.downloadBytes('$_base/$id/labour-pdf');
 }

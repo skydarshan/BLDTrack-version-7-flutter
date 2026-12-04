@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -9,19 +11,30 @@ import '../services/pms_services.dart';
 import '../utils/progress_model_view.dart';
 import '../utils/structure_errors.dart';
 import '../widgets/pms_widgets.dart';
+import '../widgets/progress_model_3d_view.dart';
+import '../widgets/progress_model_grid_view.dart';
+import '../widgets/structure_setup_empty.dart';
 
-/// Read-only Progress Model. Mobile uses the stacked-floors view from the guide.
+enum _ProgressModelDisplay { threeD, grid, list }
+
+/// Read-only Progress Model (web parity: 3D + grid from `model`, list for mobile).
 class ProgressModelView extends StatefulWidget {
   const ProgressModelView({
     super.key,
     required this.projectId,
     this.tabController,
     this.tabIndex,
+    this.canCreateStructure = false,
+    this.canOpenStructure = false,
+    this.onOpenStructure,
   });
 
   final String projectId;
   final TabController? tabController;
   final int? tabIndex;
+  final bool canCreateStructure;
+  final bool canOpenStructure;
+  final VoidCallback? onOpenStructure;
 
   @override
   State<ProgressModelView> createState() => _ProgressModelViewState();
@@ -42,7 +55,11 @@ class _ProgressModelViewState extends State<ProgressModelView>
   Map<String, dynamic>? _model;
   final Set<String> _openIds = {};
   int _request = 0;
-  bool _wasSelected = false;
+  bool _loadInFlight = false;
+  Timer? _pollTimer;
+  String? _buildingFilter;
+  _ProgressModelDisplay _display = _ProgressModelDisplay.threeD;
+  String _selectedNodeId = '';
 
   @override
   bool get wantKeepAlive => true;
@@ -59,11 +76,22 @@ class _ProgressModelViewState extends State<ProgressModelView>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.tabController?.addListener(_handleTab);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_isSelected) return;
-      _wasSelected = true;
-      _load(includeModel: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureInitialLoad());
+    _pollTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (mounted && _loadedOnce && _isSelected && !_loadInFlight) {
+        _load(includeModel: false, quiet: true);
+      }
     });
+  }
+
+  void _ensureInitialLoad() {
+    if (!mounted || _loadedOnce || _loadInFlight) return;
+  final controller = widget.tabController;
+    if (controller != null && controller.indexIsChanging) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureInitialLoad());
+      return;
+    }
+    _load(includeModel: true);
   }
 
   @override
@@ -77,7 +105,12 @@ class _ProgressModelViewState extends State<ProgressModelView>
       _model = null;
       _loadedOnce = false;
       _openIds.clear();
+      _buildingFilter = null;
       _load(includeModel: true);
+    }
+    if (oldWidget.tabIndex != widget.tabIndex ||
+        oldWidget.tabController != widget.tabController) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureInitialLoad());
     }
   }
 
@@ -89,6 +122,7 @@ class _ProgressModelViewState extends State<ProgressModelView>
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     widget.tabController?.removeListener(_handleTab);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -102,30 +136,30 @@ class _ProgressModelViewState extends State<ProgressModelView>
   }
 
   void _handleTab() {
-    final selected = _isSelected;
-    if (!selected) {
-      _wasSelected = false;
-      return;
-    }
-    if (_wasSelected) return;
-    _wasSelected = true;
+    final controller = widget.tabController;
+    if (controller != null && controller.indexIsChanging) return;
+    if (!_isSelected) return;
     if (!_loadedOnce) {
-      _load(includeModel: true);
+      _ensureInitialLoad();
       return;
     }
-    _load(includeModel: false);
+    if (!_loadInFlight) _load(includeModel: false, quiet: true);
   }
 
-  Future<void> _load({required bool includeModel}) async {
+  Future<void> _load({
+    required bool includeModel,
+    bool quiet = false,
+  }) async {
     final request = ++_request;
     final first = !_loadedOnce;
+    _loadInFlight = true;
     if (mounted) {
       setState(() {
         if (first) {
           _loading = true;
           _error = null;
           _noAccess = false;
-        } else {
+        } else if (!quiet) {
           _refreshing = true;
         }
       });
@@ -138,13 +172,25 @@ class _ProgressModelViewState extends State<ProgressModelView>
       if (!mounted || request != _request) return;
       final hasStructure = data['has_structure'] == true;
       final nodes = indexProgressNodes(data['nodes']);
-      final model = data['model'] is Map
+      Map<String, dynamic>? model = data['model'] is Map
           ? Map<String, dynamic>.from(data['model'] as Map)
           : (includeModel ? null : _model);
+      if (hasStructure && (includeModel || model == null) && !modelHasLayout(model)) {
+        try {
+          final onlyModel = await context.read<PmsServices>().structure.model(
+                widget.projectId,
+              );
+          if (!mounted || request != _request) return;
+          if (modelHasLayout(onlyModel)) model = onlyModel;
+        } catch (_) {
+          // Progress colours still apply; drawing needs layout.
+        }
+      }
       final needModel = hasStructure &&
-          (model == null || !modelCoversProgressNodes(model, nodes.keys));
+          (!modelHasLayout(model) ||
+              !modelCoversProgressNodes(model, nodes.keys));
       if (!includeModel && needModel) {
-        await _load(includeModel: true);
+        await _load(includeModel: true, quiet: quiet);
         return;
       }
       setState(() {
@@ -201,6 +247,10 @@ class _ProgressModelViewState extends State<ProgressModelView>
         _refreshing = false;
         if (!_loadedOnce) _error = e.toString();
       });
+    } finally {
+      if (mounted && request == _request) {
+        _loadInFlight = false;
+      }
     }
   }
 
@@ -224,6 +274,9 @@ class _ProgressModelViewState extends State<ProgressModelView>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (!_loadedOnce && !_loadInFlight) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureInitialLoad());
+    }
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -240,21 +293,26 @@ class _ProgressModelViewState extends State<ProgressModelView>
       );
     }
     if (!_hasStructure) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'No structure has been set up for this project yet.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 16),
-          ),
-        ),
+      return StructureSetupEmpty(
+        projectId: widget.projectId,
+        canCreate: widget.canCreateStructure,
+        canOpenStructure: widget.canOpenStructure,
+        onOpenStructure: widget.onOpenStructure,
+        onStructureReady: () => _load(includeModel: true),
       );
     }
 
     final stacked = stackedModelFromGeometry(_model);
+    final buildings = stacked.buildings
+        .where(
+          (b) =>
+              _buildingFilter == null ||
+              _buildingFilter!.isEmpty ||
+              b.node.nodeId == _buildingFilter,
+        )
+        .toList();
     return RefreshIndicator(
-      onRefresh: () => _load(includeModel: false),
+      onRefresh: () => _load(includeModel: !modelHasLayout(_model)),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -266,9 +324,100 @@ class _ProgressModelViewState extends State<ProgressModelView>
             ),
           _SummaryCard(summary: _summary, coverage: _coverage, legend: _legend),
           const SizedBox(height: 12),
+          SegmentedButton<_ProgressModelDisplay>(
+            segments: const [
+              ButtonSegment(value: _ProgressModelDisplay.threeD, label: Text('3D')),
+              ButtonSegment(value: _ProgressModelDisplay.grid, label: Text('Grid')),
+              ButtonSegment(value: _ProgressModelDisplay.list, label: Text('List')),
+            ],
+            selected: {_display},
+            onSelectionChanged: (s) => setState(() => _display = s.first),
+          ),
+          const SizedBox(height: 12),
+          if (stacked.buildings.length > 1)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: DropdownButtonFormField<String?>(
+                value: _buildingFilter,
+                decoration: const InputDecoration(
+                  labelText: 'Building',
+                  isDense: true,
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(value: null, child: Text('All buildings')),
+                  for (final b in stacked.buildings)
+                    DropdownMenuItem<String?>(
+                      value: b.node.nodeId,
+                      child: Text(b.node.name),
+                    ),
+                ],
+                onChanged: (value) => setState(() => _buildingFilter = value),
+              ),
+            ),
           _LegendRow(legend: _legend),
           const SizedBox(height: 16),
-          for (final building in stacked.buildings) ...[
+          if (_display == _ProgressModelDisplay.threeD) ...[
+            if (!modelHasLayout(_model) && _loadInFlight)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (!modelHasLayout(_model))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: ErrorBanner(
+                  message: '3D layout is still loading. Check your connection and retry.',
+                  onRetry: () => _load(includeModel: true),
+                ),
+              )
+            else
+              ProgressModel3DView(
+                model: _model,
+                nodes: _nodes,
+                legend: _legend,
+                buildingFilter: _buildingFilter ?? '',
+                selectedId: _selectedNodeId,
+                onPartTap: (id) {
+                  if (id.isEmpty) {
+                    setState(() => _selectedNodeId = '');
+                    return;
+                  }
+                  setState(() => _selectedNodeId = id);
+                  _openNode(id);
+                },
+              ),
+            const SizedBox(height: 16),
+          ],
+          if (_display == _ProgressModelDisplay.grid) ...[
+            if (!modelHasLayout(_model) && _loadInFlight)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (!modelHasLayout(_model))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: ErrorBanner(
+                  message: 'Grid layout is still loading. Check your connection and retry.',
+                  onRetry: () => _load(includeModel: true),
+                ),
+              )
+            else
+              ProgressModelGridView(
+                model: _model,
+                nodes: _nodes,
+                legend: _legend,
+                buildingFilter: _buildingFilter ?? '',
+                selectedId: _selectedNodeId,
+                onPartTap: (id) {
+                  setState(() => _selectedNodeId = id);
+                  _openNode(id);
+                },
+              ),
+            const SizedBox(height: 16),
+          ],
+          if (_display == _ProgressModelDisplay.list)
+          for (final building in buildings) ...[
             _StructureTree(
               building: building,
               nodes: _nodes,
@@ -279,14 +428,15 @@ class _ProgressModelViewState extends State<ProgressModelView>
             ),
             const SizedBox(height: 8),
           ],
-          for (final area in stacked.externalAreas)
-            _StructureRow(
-              cell: area,
-              depth: 0,
-              node: _nodes[area.nodeId],
-              legend: _legend,
-              onTap: () => _openNode(area.nodeId),
-            ),
+          if (_display == _ProgressModelDisplay.list && _buildingFilter == null)
+            for (final area in stacked.externalAreas)
+              _StructureRow(
+                cell: area,
+                depth: 0,
+                node: _nodes[area.nodeId],
+                legend: _legend,
+                onTap: () => _openNode(area.nodeId),
+              ),
         ],
       ),
     );

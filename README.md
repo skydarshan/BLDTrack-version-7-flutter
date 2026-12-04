@@ -20,7 +20,8 @@ Mobile client for Avidus / BldTrack using the **same backend** as the React web 
 ```bash
 cd AvidusProduct-Flutter
 
-# Default API: https://api.bldtrack.ai
+# Debug Android emulator default: http://10.0.2.2:5000 (local backend)
+# Release / override: https://api.bldtrack.ai
 flutter run
 
 # Or point to another host (no trailing slash):

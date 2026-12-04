@@ -120,8 +120,24 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: AppTheme.surface,
       appBar: AppBar(
-        title: Text(widget.isEdit ? 'Edit template' : 'New template'),
+        backgroundColor: AppTheme.card,
+        surfaceTintColor: AppTheme.card,
+        title: Text(widget.isEdit ? 'Edit template' : 'Add template'),
+        actions: [
+          if (_saving)
+            const Padding(
+              padding: EdgeInsets.only(right: 16),
+              child: Center(
+                child: SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
+        ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -132,7 +148,11 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
                 children: [
                   TextFormField(
                     controller: _nameCtrl,
-                    decoration: const InputDecoration(labelText: 'Name *'),
+                    maxLength: 200,
+                    decoration: const InputDecoration(
+                      labelText: 'Template name *',
+                      hintText: 'e.g. High-rise residential WBS',
+                    ),
                     validator: (v) {
                       final t = v?.trim() ?? '';
                       if (t.length < 2) return 'Min 2 characters';
@@ -140,20 +160,30 @@ class _TemplateFormScreenState extends State<TemplateFormScreen> {
                     },
                   ),
                   const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _descCtrl,
-                    decoration: const InputDecoration(labelText: 'Description'),
-                    maxLines: 3,
-                  ),
-                  const SizedBox(height: 12),
                   AppDropdownFormField<String>(
                     initialValue: _scope,
-                    decoration: const InputDecoration(labelText: 'Scope'),
+                    decoration: InputDecoration(
+                      labelText: 'Scope',
+                      helperText: widget.isEdit ? 'Scope cannot be changed after create.' : null,
+                    ),
                     items: [
                       for (final s in PmsConstants.templateScopes)
                         DropdownMenuItem(value: s.$1, child: Text(s.$2)),
                     ],
-                    onChanged: (v) => setState(() => _scope = v ?? _scope),
+                    onChanged: widget.isEdit ? null : (v) => setState(() => _scope = v ?? _scope),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _descCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Description',
+                      hintText: 'e.g. Standard villa finishing WBS for repeat sites…',
+                      helperText: '${_descCtrl.text.length}/2000',
+                      counterText: '',
+                    ),
+                    maxLength: 2000,
+                    maxLines: 3,
+                    onChanged: (_) => setState(() {}),
                   ),
                   const SizedBox(height: 12),
                   const Text(

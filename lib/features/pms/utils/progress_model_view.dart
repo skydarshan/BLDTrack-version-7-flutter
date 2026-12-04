@@ -225,6 +225,16 @@ bool modelCoversProgressNodes(
   return true;
 }
 
+/// Geometry exists for the Drawing (floor-plan) view.
+bool modelHasLayout(Map<String, dynamic>? model) {
+  if (model == null) return false;
+  final buildings = model['buildings'];
+  if (buildings is List && buildings.isNotEmpty) return true;
+  final external = model['external_areas'];
+  if (external is List && external.isNotEmpty) return true;
+  return false;
+}
+
 String? _optionalText(dynamic value) {
   final text = value?.toString().trim() ?? '';
   if (text.isEmpty || text == 'null') return null;

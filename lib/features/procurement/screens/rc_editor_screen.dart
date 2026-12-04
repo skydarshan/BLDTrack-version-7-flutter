@@ -13,6 +13,7 @@ import '../../app/app_services.dart';
 import '../../pms/widgets/media_widgets.dart';
 import '../../pms/widgets/pickers.dart';
 import '../../pms/widgets/pms_widgets.dart';
+import '../utils/procurement_permissions.dart';
 
 const _gstOptions = ['0', '5', '12', '18', '28'];
 const _orderTypes = ['Purchase Order', 'Work Order'];
@@ -42,6 +43,8 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
   String _orderType = 'Purchase Order';
   bool _openOrder = false;
   bool _ratesVisible = false;
+  bool _initialApproved = false;
+  bool _finalApproved = false;
 
   final _remarks = TextEditingController();
   final _vendorSearch = TextEditingController();
@@ -57,8 +60,14 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
 
   bool get _canApprove =>
       _stage == 'rate_approval' && (_status == 'pending' || _status == 'revised');
-
-  @override
+  bool _canApproveRate(BuildContext context) {
+    return canActOnRateComparativeApproval(context, {
+      'stage': _stage,
+      'status': _status,
+      'initial_approved': _initialApproved,
+      'final_approved': _finalApproved,
+    });
+  }
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
@@ -128,6 +137,8 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
     _stage = doc['stage']?.toString() ?? '';
     _requestType = _requestTypeLabel(rrMap?['prType']?.toString() ?? '');
     _category = rrMap?['title']?.toString().trim() ?? '';
+    _initialApproved = doc['initial_approved'] == true;
+    _finalApproved = doc['final_approved'] == true;
     _prNo = rrMap?['requisition_request_number']?.toString() ?? '';
     _siteName = siteNameOf(doc);
     if (_siteName.isEmpty && rrMap != null) _siteName = siteNameOf(rrMap);
@@ -442,6 +453,14 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
   Future<void> _setStatus(String status) async {
     setState(() => _saving = true);
     try {
+    if (!_canApproveRate(context)) {
+      showPmsSnack(
+        context,
+        'You are not allowed to approve this rate comparative.',
+        error: true,
+      );
+      return;
+    }
       final body = _payload(submit: true);
       await context.read<AppServices>().rc.updateStatus(widget.id, {
         'status': status,
@@ -1130,7 +1149,7 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
               ),
             ],
           ),
-        if (_canApprove) ...[
+        if (_canApproveRate(context)) ...[
           const SizedBox(height: 8),
           FilledButton(
             onPressed: _saving ? null : () => _setStatus('approved'),

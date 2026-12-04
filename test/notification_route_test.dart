@@ -49,5 +49,20 @@ void main() {
       }),
       '/pms/tasks/507f1f77bcf86cd799439012',
     );
+    expect(
+      notificationRouteFor({
+        'link': '/projects/507f1f77bcf86cd799439011/constraints?open=507f1f77bcf86cd799439012',
+        'type': 'constraint_assigned',
+      }),
+      '/pms/projects/507f1f77bcf86cd799439011/constraints?open=507f1f77bcf86cd799439012',
+    );
+    expect(
+      notificationRouteFor({
+        'type': 'constraint_overdue',
+        'entityId': '507f1f77bcf86cd799439012',
+        'project': '507f1f77bcf86cd799439011',
+      }),
+      '/pms/projects/507f1f77bcf86cd799439011/constraints?open=507f1f77bcf86cd799439012',
+    );
   });
 }

@@ -209,6 +209,30 @@ class ProjectsApi {
     return unwrapDataMap(res.data);
   }
 
+  Future<Map<String, dynamic>> getScheduleForecast(String id) async {
+    final res = await _client.get<Map<String, dynamic>>('/projects/$id/schedule-forecast');
+    return unwrapDataMap(res.data);
+  }
+
+  Future<Map<String, dynamic>> refreshScheduleEstimates(String id) async {
+    final res = await _client.post<Map<String, dynamic>>(
+      '/projects/$id/schedule-estimates/refresh',
+      data: const {},
+    );
+    return unwrapDataMap(res.data);
+  }
+
+  Future<Map<String, dynamic>> acceptScheduleEstimates(
+    String id,
+    Map<String, dynamic> data,
+  ) async {
+    final res = await _client.post<Map<String, dynamic>>(
+      '/projects/$id/schedule-estimates/accept',
+      data: data,
+    );
+    return unwrapDataMap(res.data);
+  }
+
   Future<List<int>> exportTasks(String id) =>
       _client.downloadBytes('/projects/$id/tasks/export');
 

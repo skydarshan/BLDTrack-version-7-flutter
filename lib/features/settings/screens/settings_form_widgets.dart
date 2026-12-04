@@ -209,6 +209,8 @@ String formatModuleLabel(String module) {
       return 'Task Progress';
     case 'projecttemplate':
       return 'Project Templates';
+    case 'projectconstraint':
+      return 'Constraints';
   }
   return module
       .split(RegExp(r'[-_]'))

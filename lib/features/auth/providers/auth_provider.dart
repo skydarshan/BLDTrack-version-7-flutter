@@ -5,6 +5,8 @@ import '../../../core/storage/token_storage.dart';
 import '../models/auth_models.dart';
 import '../models/user_model.dart';
 import '../services/auth_api.dart';
+import '../../platform/device_token_store.dart';
+import '../../platform/services/devices_api.dart';
 
 enum AuthStatus {
   unknown,
@@ -16,11 +18,17 @@ class AuthProvider extends ChangeNotifier {
   AuthProvider({
     required AuthApi authApi,
     required TokenStorage tokenStorage,
+    DevicesApi? devicesApi,
+    DeviceTokenStore? deviceTokenStore,
   })  : _authApi = authApi,
-        _tokenStorage = tokenStorage;
+        _tokenStorage = tokenStorage,
+        _devicesApi = devicesApi,
+        _deviceTokenStore = deviceTokenStore;
 
   final AuthApi _authApi;
   final TokenStorage _tokenStorage;
+  final DevicesApi? _devicesApi;
+  final DeviceTokenStore? _deviceTokenStore;
 
   AuthStatus _status = AuthStatus.unknown;
   UserModel? _user;
@@ -34,6 +42,10 @@ class AuthProvider extends ChangeNotifier {
   String? get error => _error;
 
   Future<void> bootstrap() async {
+    try {
+      await _tokenStorage.warmUp();
+    } catch (_) {}
+
     final token = await _tokenStorage.getAccessToken();
     final cachedUser = await _tokenStorage.getUser();
 
@@ -111,12 +123,30 @@ class AuthProvider extends ChangeNotifier {
     _error = null;
     notifyListeners();
     try {
+      final token = await _deviceTokenStore?.read();
+      if (token != null && token.isNotEmpty && _devicesApi != null) {
+        try {
+          await _devicesApi!.unregister(token);
+        } catch (_) {}
+      }
       await _authApi.logout();
     } finally {
+      await _deviceTokenStore?.write(null);
       await _clearLocalSession();
       _busy = false;
       notifyListeners();
     }
+  }
+
+  Future<void> syncDeviceRegistration() async {
+    final devices = _devicesApi;
+    final store = _deviceTokenStore;
+    if (devices == null || store == null || !isAuthenticated) return;
+    final token = await store.read();
+    if (token == null || token.isEmpty) return;
+    try {
+      await devices.register(token: token, deviceName: 'BldTrack mobile');
+    } catch (_) {}
   }
 
   void clearError() {
@@ -127,7 +157,9 @@ class AuthProvider extends ChangeNotifier {
 
   /// Called by ApiClient when a 401 is received on any request.
   void handleUnauthorized() {
-    if (_status == AuthStatus.unauthenticated) return;
+    if (_status == AuthStatus.unauthenticated || _status == AuthStatus.unknown) {
+      return;
+    }
     _status = AuthStatus.unauthenticated;
     _user = null;
     notifyListeners();

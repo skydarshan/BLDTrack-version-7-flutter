@@ -13,6 +13,14 @@ String? isoDateOnly(DateTime? value) {
   return '$y-$m-$d';
 }
 
+/// Material issue list date filters (web `toApiDate`: DD-MM-YYYY).
+String? apiDayDmy(DateTime? value) {
+  if (value == null) return null;
+  final d = value.day.toString().padLeft(2, '0');
+  final m = value.month.toString().padLeft(2, '0');
+  return '$d-$m-${value.year}';
+}
+
 String listEmptyMessage({
   required String noun,
   String search = '',

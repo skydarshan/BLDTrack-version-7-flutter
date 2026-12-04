@@ -109,7 +109,10 @@ class SettingsHubScreen extends StatelessWidget {
               boxShadow: AppTheme.softShadow,
             ),
             padding: const EdgeInsets.all(16),
-            child: Row(
+            child: InkWell(
+              onTap: () => context.push('/profile'),
+              borderRadius: BorderRadius.circular(20),
+              child: Row(
               children: [
                 CircleAvatar(
                   radius: 30,
@@ -142,6 +145,7 @@ class SettingsHubScreen extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
             ),
           ),
           _section(context, title: 'ADMINISTRATION', items: userMgmt),

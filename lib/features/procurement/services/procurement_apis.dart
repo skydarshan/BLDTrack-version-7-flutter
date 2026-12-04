@@ -1,4 +1,5 @@
 import '../../../core/network/api_client.dart';
+import '../../../core/network/unsupported_backend.dart';
 import '../../../core/network/api_helpers.dart';
 
 class RequisitionRequestsApi {
@@ -278,7 +279,13 @@ class RateComparativesApi {
     return unwrapDataMap(res.data);
   }
 
-  Future<void> delete(String id) => _client.delete<Map<String, dynamic>>('/rate-comparatives/$id');
+  Future<void> delete(String id) async {
+    ensureBackendSupported(
+      BackendCapability.rateComparativeDelete,
+      actionLabel: 'Delete rate comparative',
+    );
+    await _client.delete<Map<String, dynamic>>('/rate-comparatives/$id');
+  }
 
   Future<Map<String, dynamic>> analyze(String id, {bool refresh = false}) async {
     final path = refresh
@@ -413,8 +420,13 @@ class RequisitionOrdersApi {
     return unwrapDataMap(res.data);
   }
 
-  Future<void> delete(String id) =>
-      _client.delete<Map<String, dynamic>>('/requisition-orders/$id');
+  Future<void> delete(String id) async {
+    ensureBackendSupported(
+      BackendCapability.requisitionOrderDelete,
+      actionLabel: 'Delete purchase order',
+    );
+    await _client.delete<Map<String, dynamic>>('/requisition-orders/$id');
+  }
 
   Future<List<Map<String, dynamic>>> uniqueVendors([Map<String, dynamic>? params]) async {
     final res = await _client.get<Map<String, dynamic>>(

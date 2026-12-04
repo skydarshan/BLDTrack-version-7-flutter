@@ -12,6 +12,8 @@ import '../../pms/widgets/pms_widgets.dart';
 import '../services/settings_apis.dart';
 import '../utils/permissions.dart';
 import 'settings_form_widgets.dart';
+import '../../pms/utils/contractor_master_import.dart';
+import '../../pms/widgets/master_csv_import_sheet.dart';
 
 class ContractorsScreen extends StatefulWidget {
   const ContractorsScreen({super.key});
@@ -284,6 +286,36 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
     if (saved == true) _load();
   }
 
+  Future<void> _importCsv() async {
+    if (!_perms.can(_permission, 'create') && !_perms.isSuperAdmin) {
+      showPmsSnack(context, 'No create permission', error: true);
+      return;
+    }
+    final changed = await showMasterCsvImportSheet(
+      context,
+      title: 'Import contractors',
+      hint: 'Columns: ${contractorImportHeaders.join(', ')}',
+      onImport: (text) async {
+        final sitesRes = await context.read<SettingsApis>().sites.list({
+          'page': 1,
+          'limit': 500,
+        });
+        final mapped = mapContractorImportRecords(text, sites: sitesRes.items);
+        if (mapped.rows.isEmpty) {
+          return (issues: mapped.issues, imported: 0);
+        }
+        final api = context.read<SettingsApis>().contractors;
+        var ok = 0;
+        for (final row in mapped.rows) {
+          await api.create(row.payload);
+          ok += 1;
+        }
+        return (issues: mapped.issues, imported: ok);
+      },
+    );
+    if (changed == true) _load();
+  }
+
   Future<void> _delete(Map<String, dynamic> row) async {
     if (!_perms.can(_permission, 'delete') && !_perms.isSuperAdmin) {
       showPmsSnack(context, 'No delete permission', error: true);
@@ -315,6 +347,12 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
       appBar: AppBar(
         title: const Text('Contractors'),
         actions: [
+          if (canCreate)
+            IconButton(
+              tooltip: 'Import CSV',
+              onPressed: _importCsv,
+              icon: const Icon(Icons.upload_file_rounded),
+            ),
           SortMenuButton(
             choices: nameSortChoices('name', 'Contractor'),
             sortBy: _sortBy,

@@ -11,7 +11,6 @@ import '../../settings/utils/permissions.dart';
 import '../services/pms_services.dart';
 import 'dpr_format.dart';
 import 'labour_attendance_utils.dart';
-
 const inboxTypeLabels = {
   'dpr': 'Daily report',
   'task_completion': 'Task completion',
@@ -73,7 +72,7 @@ String? inboxItemPath(Map<String, dynamic> item) {
       }
       return '/pms/quality';
     case 'attendance':
-      return '/pms/attendance/$id';
+      return '/pms/attendance/approvals?open=$id';
     default:
       return null;
   }
@@ -106,6 +105,34 @@ String waitingSinceLabel(dynamic value) {
   if (hours < 24) return '$hours h';
   final days = hours ~/ 24;
   return '$days day${days == 1 ? '' : 's'}';
+}
+
+/// Web inbox column: requested_by.name or email.
+String inboxRequestedByLabel(Map<String, dynamic> item) {
+  final rb = item['requested_by'];
+  if (rb is Map) {
+    final name = rb['name']?.toString().trim();
+    if (name != null && name.isNotEmpty) return name;
+    final email = rb['email']?.toString().trim();
+    if (email != null && email.isNotEmpty) return email;
+  }
+  return '—';
+}
+
+String inboxWaitingSince(Map<String, dynamic> item) {
+  final label = waitingSinceLabel(
+    item['requested_at'] ?? item['waiting_since'] ?? item['createdAt'],
+  );
+  return label.isEmpty ? '—' : label;
+}
+
+String? inboxProjectName(Map<String, dynamic> item) {
+  final project = item['project'];
+  if (project is Map) {
+    final name = project['project_name']?.toString().trim();
+    if (name != null && name.isNotEmpty) return name;
+  }
+  return null;
 }
 
 String _roleIdOf(dynamic raw) {
@@ -181,6 +208,22 @@ bool userCanAccessQualityApprovals(
   final steps = (cfg['steps'] as num?)?.toInt() ?? 0;
   if (cfg['enabled'] != true || steps < 1) return false;
   return _userMatchesApprovalRole(user, cfg, steps);
+}
+
+/// May approve/decline a fixed snag (not your own fix) — mirrors web `canActOnSnagApproval`.
+bool canActOnSnagApproval(
+  Map<String, dynamic>? snag,
+  Map<String, dynamic>? organization,
+  UserModel? user,
+) {
+  if (snag == null || snag['status']?.toString() != 'fixed' || user == null) return false;
+  if (!userCanAccessQualityApprovals(organization, user)) return false;
+  final perms = Permissions(user);
+  if (perms.isSuperAdmin) return true;
+  final fixer = idOf(snag['fixed_by']) ?? snag['fixed_by']?.toString() ?? '';
+  final me = user.id;
+  if (fixer.isNotEmpty && me.isNotEmpty && fixer == me) return false;
+  return true;
 }
 
 int _taskApprovalSteps(Map<String, dynamic>? organization) {
@@ -343,9 +386,8 @@ Future<String> runInboxAction(
         id,
         data: note.isNotEmpty ? {'remarks': note} : const {},
       );
-      return res['status']?.toString() == 'pending'
-          ? 'Sent to final approval'
-          : 'Attendance approved';
+      final status = res['status']?.toString();
+      return status == 'pending' ? 'Sent to final approval' : 'Attendance approved';
     }
     await pms.labour.declineAttendance(id, {'remarks': note});
     return 'Attendance sent back for revision';

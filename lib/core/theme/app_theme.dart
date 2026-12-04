@@ -213,7 +213,8 @@ class AppTheme {
         style: FilledButton.styleFrom(
           backgroundColor: brand,
           foregroundColor: Colors.white,
-          minimumSize: const Size.fromHeight(50),
+          // Size.fromHeight sets infinite min width and clips buttons in a Row.
+          minimumSize: const Size(0, 50),
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           textStyle: _base.copyWith(fontWeight: FontWeight.w700, fontSize: 15),
@@ -223,7 +224,7 @@ class AppTheme {
         style: ElevatedButton.styleFrom(
           backgroundColor: brand,
           foregroundColor: Colors.white,
-          minimumSize: const Size.fromHeight(50),
+          minimumSize: const Size(0, 50),
           elevation: 0,
           shadowColor: brand.withValues(alpha: 0.35),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -232,7 +233,7 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size.fromHeight(50),
+          minimumSize: const Size(0, 50),
           foregroundColor: brand,
           side: BorderSide(color: border),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

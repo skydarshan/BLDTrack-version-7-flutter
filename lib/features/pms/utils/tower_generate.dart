@@ -23,6 +23,7 @@ class TowerClash {
 StructureWrite towerGenerateBody({
   required String name,
   required String code,
+  required String buildingCategory,
   required String basementsText,
   required bool groundFloor,
   required String floorsText,
@@ -48,59 +49,94 @@ StructureWrite towerGenerateBody({
     errors['code'] = 'Code must be 20 characters or less';
   }
 
-  final basements = _count(basementsText, label: 'Basements', max: 10);
-  final floors = _count(floorsText, label: 'Floors', max: 200);
-  final units = _count(unitsText, label: 'Units per floor', max: 60);
-  final lifts = _count(liftsText, label: 'Lifts', max: 100);
-  final staircases = _count(staircasesText, label: 'Staircases', max: 100);
+  final basements = _count(basementsText, min: 0, max: 10);
+  final floors = _count(floorsText, min: 0, max: 200);
+  final units = _count(unitsText, min: 0, max: 60);
+  final lifts = _count(liftsText, min: 0, max: 20);
+  final staircases = _count(staircasesText, min: 0, max: 20);
   if (basements.error != null) errors['basements'] = basements.error!;
   if (floors.error != null) errors['floors'] = floors.error!;
   if (units.error != null) errors['units_per_floor'] = units.error!;
   if (lifts.error != null) errors['lifts'] = lifts.error!;
   if (staircases.error != null) errors['staircases'] = staircases.error!;
 
+  if (!groundFloor &&
+      (basements.value ?? 0) == 0 &&
+      (floors.value ?? 0) == 0 &&
+      floors.error == null &&
+      basements.error == null) {
+    errors['floors'] = 'Add at least one floor, a basement or the ground floor';
+  }
+
   int? unitFrom;
   int? unitTo;
   if (units.value != null && units.value! > 0) {
-    final from = _whole(unitFromText, label: 'Unit from level', required: true);
-    final to = _whole(unitToText, label: 'Unit to level', required: true);
-    if (from.error != null) errors['unit_from'] = from.error!;
-    if (to.error != null) errors['unit_to'] = to.error!;
-    if (from.value != null && to.value != null && from.value! > to.value!) {
-      errors['unit_from'] = 'From level cannot be above to level';
-      errors['unit_to'] = 'From level cannot be above to level';
+    final hasFrom = unitFromText.trim().isNotEmpty;
+    final hasTo = unitToText.trim().isNotEmpty;
+    if (hasFrom != hasTo) {
+      errors['unit_to'] = 'Fill both levels, or leave both empty';
+    } else if (hasFrom && hasTo) {
+      final from = _whole(unitFromText, label: 'Units from level', required: false);
+      final to = _whole(unitToText, label: 'Units to level', required: false);
+      if (from.error != null) errors['unit_from'] = from.error!;
+      if (to.error != null) errors['unit_to'] = to.error!;
+      if (from.value != null && to.value != null && from.value! > to.value!) {
+        errors['unit_to'] = 'To must be at or above From';
+      }
+      unitFrom = from.value;
+      unitTo = to.value;
     }
-    unitFrom = from.value;
-    unitTo = to.value;
+    final pattern = codePattern.trim();
+    if (pattern.isEmpty) {
+      errors['code_pattern'] = 'Code pattern is required';
+    }
   }
 
   final areas = parseCommonAreaNames(commonAreasText);
   if (areas.length > 20) {
-    errors['common_areas'] = 'Common areas cannot be more than 20';
+    errors['common_areas'] = 'At most 20 common areas';
   }
 
   final height = _optionalSize(
     floorHeightText,
-    label: 'Floor height',
+    label: 'Floor height (m)',
     min: 0.5,
     max: 50,
+    rangeMessage: 'From 0.5 to 50 m',
   );
-  final width = _optionalSize(widthText, label: 'Width', min: 1, max: 1000);
-  final depth = _optionalSize(depthText, label: 'Depth', min: 1, max: 1000);
+  final width = _optionalSize(
+    widthText,
+    label: 'Width (m)',
+    min: 1,
+    max: 1000,
+    rangeMessage: 'From 1 to 1000 m',
+  );
+  final depth = _optionalSize(
+    depthText,
+    label: 'Depth (m)',
+    min: 1,
+    max: 1000,
+    rangeMessage: 'From 1 to 1000 m',
+  );
   if (height.error != null) errors['floor_height'] = height.error!;
-  if (width.error != null) errors['width'] = width.error!;
-  if (depth.error != null) errors['depth'] = depth.error!;
+  if (width.error != null) errors['footprint_width'] = width.error!;
+  if (depth.error != null) errors['footprint_depth'] = depth.error!;
   final hasWidth = widthText.trim().isNotEmpty;
   final hasDepth = depthText.trim().isNotEmpty;
   if (hasWidth != hasDepth && width.error == null && depth.error == null) {
-    errors['width'] = 'Width and depth are both required';
-    errors['depth'] = 'Width and depth are both required';
+    const both = 'Width and depth are both required';
+    errors['footprint_width'] = both;
+    errors['footprint_depth'] = both;
   }
 
   if (errors.isNotEmpty) return StructureWrite.invalid(errors);
 
   final building = <String, dynamic>{'name': trimmedName};
   if (trimmedCode.isNotEmpty) building['code'] = trimmedCode;
+  final trimmedBuildingCategory = buildingCategory.trim();
+  if (trimmedBuildingCategory.isNotEmpty) {
+    building['category'] = trimmedBuildingCategory;
+  }
 
   final payload = <String, dynamic>{
     'building': building,
@@ -109,11 +145,15 @@ StructureWrite towerGenerateBody({
     'floors': floors.value,
     'terrace': terrace,
     'units_per_floor': units.value,
-    if (units.value! > 0) 'unit_floors': {'from': unitFrom, 'to': unitTo},
+    if (units.value! > 0 &&
+        unitFromText.trim().isNotEmpty &&
+        unitToText.trim().isNotEmpty)
+      'unit_floors': {'from': unitFrom, 'to': unitTo},
     if (units.value! > 0 && unitCategory.trim().isNotEmpty)
       'unit_category': unitCategory.trim(),
-    if (units.value! > 0 && codePattern.trim().isNotEmpty)
-      'code_pattern': codePattern.trim(),
+    'code_pattern': codePattern.trim().isNotEmpty
+        ? codePattern.trim()
+        : towerCodePatternDefault,
     if (areas.isNotEmpty) 'common_areas': areas,
     'lifts': lifts.value,
     'staircases': staircases.value,
@@ -241,6 +281,7 @@ TowerPlan planTowerGenerate(
       : const <String, dynamic>{};
   final name = building['name']?.toString().trim() ?? '';
   final towerCode = building['code']?.toString().trim() ?? '';
+  final buildingCategory = building['category']?.toString().trim() ?? '';
   final basements = asNum(payload['basements'])?.toInt() ?? 0;
   final floorCount = asNum(payload['floors'])?.toInt() ?? 0;
   final ground = payload['ground_floor'] != false;
@@ -333,6 +374,7 @@ TowerPlan planTowerGenerate(
         'type': 'building',
         'name': name,
         if (towerCode.isNotEmpty) 'code': towerCode,
+        if (buildingCategory.isNotEmpty) 'category': buildingCategory,
         if (buildingGeometry != null) 'geometry': buildingGeometry,
       },
     ),
@@ -476,6 +518,7 @@ TowerPlan planTowerGenerate(
           'type': 'building',
           'name': name,
           if (towerCode.isNotEmpty) 'code': towerCode,
+          if (buildingCategory.isNotEmpty) 'category': buildingCategory,
           'children': [...floorNodes, ...coreNodes],
         },
       ],
@@ -668,13 +711,15 @@ class _ParsedNum {
   final String? error;
 }
 
-_ParsedInt _count(String text, {required String label, required int max}) {
+_ParsedInt _count(String text, {required int min, required int max}) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return const _ParsedInt.ok(0);
   final value = int.tryParse(trimmed);
-  if (value == null) return _ParsedInt.bad('$label must be a whole number');
-  if (value < 0 || value > max) {
-    return _ParsedInt.bad('$label must be between 0 and $max');
+  if (value == null) {
+    return _ParsedInt.bad('Enter a whole number from $min to $max');
+  }
+  if (value < min || value > max) {
+    return _ParsedInt.bad('Enter a whole number from $min to $max');
   }
   return _ParsedInt.ok(value);
 }
@@ -695,13 +740,14 @@ _ParsedNum _optionalSize(
   required String label,
   required num min,
   required num max,
+  required String rangeMessage,
 }) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return const _ParsedNum.ok(null);
   final value = num.tryParse(trimmed);
   if (value == null) return _ParsedNum.bad('$label must be a number');
   if (value < min || value > max) {
-    return _ParsedNum.bad('$label must be between $min and $max');
+    return _ParsedNum.bad(rangeMessage);
   }
   return _ParsedNum.ok(value);
 }

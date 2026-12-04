@@ -1,3 +1,4 @@
+import '../../../core/config/mobile_feature_flags.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/org/org_modules.dart';
 import '../../org/org_session.dart';
@@ -47,6 +48,7 @@ bool canStructureAction(Permissions perms, String action) {
 
 /// Progress Model tab: submodule on, and projectmodel:read.
 bool showProgressModelTab(OrgSession org, Permissions perms) {
+  if (!MobileFeatureFlags.progressModelEnabled) return false;
   return org.hasModule('project_management', 'progress_model') &&
       (perms.isSuperAdmin || perms.can('projectmodel', 'read'));
 }

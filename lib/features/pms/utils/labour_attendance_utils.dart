@@ -19,12 +19,30 @@ bool canDocument(BuildContext context, String action) {
   return Permissions(context.read<AuthProvider>().user).can('document', action);
 }
 
+/// Mirrors web `documentAccess` — desk, uploads, and drawings share `/documents`.
+bool canViewDocumentsDesk(BuildContext context) {
+  final perms = Permissions(context.read<AuthProvider>().user);
+  if (perms.isSuperAdmin) return true;
+  return perms.can('document', 'read') || perms.can('drawing', 'read');
+}
+
+bool canCreateDocumentsDesk(BuildContext context) {
+  final perms = Permissions(context.read<AuthProvider>().user);
+  if (perms.isSuperAdmin) return true;
+  return perms.can('document', 'create') || perms.can('drawing', 'create');
+}
+
 bool canSnag(BuildContext context, String action) {
   return Permissions(context.read<AuthProvider>().user).can('snag', action);
 }
 
 bool canQualityChecklist(BuildContext context, String action) {
   return Permissions(context.read<AuthProvider>().user).can('qualitychecklist', action);
+}
+
+bool canPinDrawing(BuildContext context) {
+  final perms = Permissions(context.read<AuthProvider>().user);
+  return perms.can('drawing', 'update') || perms.can('document', 'update');
 }
 
 const attendanceStatusLabels = {
@@ -44,10 +62,10 @@ String _roleIdOf(dynamic raw) {
 }
 
 bool canAccessLabourAttendanceApprovals(BuildContext context) {
-  if (!canLabourAttendance(context, 'approve')) return false;
   final user = context.read<AuthProvider>().user;
   if (user == null) return false;
   if (Permissions(user).isSuperAdmin) return true;
+  if (!canLabourAttendance(context, 'approve')) return false;
   final org = context.read<OrgSession>().organization;
   final pm = org?['project_management_config'];
   final cfg = pm is Map ? pm['labour_attendance_approval'] : null;
@@ -165,4 +183,32 @@ int totalAttendanceHeadcount(List<Map<String, dynamic>> lines) {
     if (n != null && n >= 0) total += n.round();
   }
   return total;
+}
+
+/// Map `GET /labour-attendance/dpr-preview` rows into DPR editor labour rows.
+List<Map<String, dynamic>> attendancePreviewToDprLabour(List<dynamic> rows) {
+  final out = <Map<String, dynamic>>[];
+  for (final raw in rows) {
+    if (raw is! Map) continue;
+    final row = Map<String, dynamic>.from(raw);
+    final contractor = row['contractor'];
+    final trade = row['labour_trade'];
+    final task = row['task'];
+    final node = row['structure_node'];
+    out.add({
+      'contractor': idOf(contractor) ?? (contractor is String ? contractor : ''),
+      'contractor_name': contractor is Map ? labelOf(contractor) : (row['contractor_name']?.toString() ?? ''),
+      'trade': trade is Map ? labelOf(trade) : (row['trade']?.toString() ?? ''),
+      'category': row['category']?.toString() ?? 'unskilled',
+      'headcount': row['headcount'] ?? '',
+      'task': idOf(task) ?? '',
+      'task_label': task is Map ? labelOf(task) : (row['task_label']?.toString() ?? ''),
+      'structure_node': idOf(node) ?? (node is String ? node : ''),
+      'structure_node_label': node is Map
+          ? [node['code'], node['name']].where((e) => '$e'.trim().isNotEmpty).join(' · ')
+          : '',
+      'remarks': row['remarks']?.toString() ?? '',
+    });
+  }
+  return out;
 }

@@ -11,6 +11,8 @@ import '../../auth/providers/auth_provider.dart';
 import '../../settings/utils/permissions.dart';
 import '../services/pms_services.dart';
 import '../utils/labour_attendance_utils.dart';
+import '../utils/labour_trade_master_import.dart';
+import '../widgets/master_csv_import_sheet.dart';
 import '../widgets/pms_widgets.dart';
 
 class LabourTradesScreen extends StatefulWidget {
@@ -70,6 +72,12 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
       if (!mounted) return;
       setState(() {
         _error = e.message;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Could not load labour trades. Pull to refresh or try again.';
         _loading = false;
       });
     }
@@ -155,6 +163,32 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
     if (saved == true) _load();
   }
 
+  Future<void> _importCsv() async {
+    if (!_perms.can('labourtrade', 'create') && !_perms.isSuperAdmin) {
+      showPmsSnack(context, 'No create permission', error: true);
+      return;
+    }
+  final changed = await showMasterCsvImportSheet(
+      context,
+      title: 'Import labour trades',
+      hint: 'CSV columns: ${labourTradeImportHeaders.join(', ')}',
+      onImport: (text) async {
+        final mapped = mapLabourTradeImportRecords(text);
+        if (mapped.rows.isEmpty) {
+          return (issues: mapped.issues, imported: 0);
+        }
+        final api = context.read<PmsServices>().labour;
+        var ok = 0;
+        for (final row in mapped.rows) {
+          await api.createTrade(row.payload);
+          ok += 1;
+        }
+        return (issues: mapped.issues, imported: ok);
+      },
+    );
+    if (changed == true) _load();
+  }
+
   Future<void> _delete(Map<String, dynamic> row) async {
     if (!_perms.can('labourtrade', 'delete') && !_perms.isSuperAdmin) {
       showPmsSnack(context, 'No delete permission', error: true);
@@ -194,6 +228,12 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
       appBar: ModernAppBar(
         title: 'Labour trades',
         actions: [
+          if (_perms.can('labourtrade', 'create') || _perms.isSuperAdmin)
+            IconButton(
+              tooltip: 'Import CSV',
+              onPressed: _importCsv,
+              icon: const Icon(Icons.upload_file_rounded),
+            ),
           IconButton(
             tooltip: 'Search',
             onPressed: () {

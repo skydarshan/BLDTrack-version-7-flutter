@@ -1,5 +1,6 @@
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_helpers.dart';
+import '../../../core/network/unsupported_backend.dart';
 
 class NotificationsApi {
   NotificationsApi(this._client);
@@ -59,6 +60,15 @@ class BillingApi {
   Future<List<Map<String, dynamic>>> plans() async {
     final res = await _client.get<Map<String, dynamic>>('/subscriptions/plans');
     return asMapList(unwrapDataList(res.data));
+  }
+
+  Future<Map<String, dynamic>> createPlan(Map<String, dynamic> data) async {
+    ensureBackendSupported(
+      BackendCapability.subscriptionPlanCreate,
+      actionLabel: 'Create plan',
+    );
+    final res = await _client.post<Map<String, dynamic>>('/subscriptions/plans', data: data);
+    return unwrapDataMap(res.data);
   }
 
   Future<Map<String, dynamic>> plan(String id) async {

@@ -197,29 +197,6 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
       _canEditModules &&
       normalizeOrgModules(_modules).toString() != normalizeOrgModules(_savedModules).toString();
 
-  List<String> _droppedPmsSubmodules(Map<String, dynamic> sent, dynamic returned) {
-    bool on(dynamic modules, String key) {
-      final normalized = normalizeOrgModules(modules);
-      final pm = normalized['project_management'];
-      if (pm is! Map) return false;
-      final subs = pm['submodules'];
-      if (subs is! Map) return false;
-      return subs[key] == true;
-    }
-
-    const labels = {
-      'structure': 'Project Structure',
-      'progress_model': 'Progress Model',
-    };
-    final dropped = <String>[];
-    for (final entry in labels.entries) {
-      if (on(sent, entry.key) && !on(returned, entry.key)) {
-        dropped.add(entry.value);
-      }
-    }
-    return dropped;
-  }
-
   Future<void> _save({bool modulesOnly = false}) async {
     if (!_perms.can(_permission, 'update') && !_perms.isSuperAdmin) {
       showPmsSnack(context, 'No update permission', error: true);
@@ -294,7 +271,8 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
         },
       };
 
-      final updated = await context.read<SettingsApis>().updateOrganization(payload);
+      final apis = context.read<SettingsApis>();
+      final updated = await apis.updateOrganization(payload);
       if (!mounted) return;
 
       final orgSession = context.read<OrgSession>();
@@ -304,11 +282,16 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
       await auth.refreshMe();
       if (!mounted) return;
 
-      final returnedModules = updated['modules'];
+      // Prefer GET after PUT: live API normalizes modules and may backfill catalog gaps.
+      dynamic returnedModules = updated['modules'];
+      try {
+        final fresh = await apis.getOrganization();
+        if (fresh?['modules'] != null) returnedModules = fresh!['modules'];
+      } catch (_) {
+        // Fall back to the PUT body when refresh is not allowed.
+      }
       if (returnedModules != null) _rawModules = returnedModules;
-      final dropped = returnedModules is Map
-          ? _droppedPmsSubmodules(modules, returnedModules)
-          : const <String>[];
+      final dropped = droppedPmsEntitlementSubmodules(modules, returnedModules);
       if (dropped.isEmpty) {
         await showSavedConfirmation(
           context,

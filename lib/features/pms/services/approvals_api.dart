@@ -41,4 +41,27 @@ class ApprovalsApi {
     );
     return unwrapDataMap(res.data);
   }
+
+  /// Pending approvals total for tab badges (`GET /approvals/inbox/count`).
+  Future<int> inboxCount({String? types, String? siteId}) async {
+    final data = await count({
+      if (types != null && types.isNotEmpty) 'type': types,
+      if (siteId != null && siteId.isNotEmpty) 'site': siteId,
+    });
+    return totalFromInboxCountPayload(data);
+  }
+
+  static int totalFromInboxCountPayload(Map<String, dynamic> data) {
+    final total = data['total'] ?? data['pending'] ?? data['count'];
+    if (total is num) return total.toInt();
+    final counts = data['counts'];
+    if (counts is Map) {
+      var sum = 0;
+      for (final value in counts.values) {
+        if (value is num) sum += value.toInt();
+      }
+      return sum;
+    }
+    return 0;
+  }
 }

@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/foundation.dart';
 
 /// API configuration.
@@ -22,17 +24,41 @@ class ApiConfig {
   /// Canonical live backend (same as React production).
   static const String liveApiBaseUrl = 'https://api.bldtrack.ai';
 
-  /// Android emulator reaches this machine as 10.0.2.2. Release builds stay on live.
+  /// Android emulator → host: `10.0.2.2` (macOS/Linux). Release builds stay on live.
   static const String localEmulatorApiBaseUrl = 'http://10.0.2.2:5000';
+
+  /// Windows often blocks inbound `10.0.2.2` from the emulator (firewall). Use with:
+  /// `adb reverse tcp:5000 tcp:5000` so the app's localhost reaches your Node API.
+  static const String localAndroidAdbReverseBaseUrl = 'http://127.0.0.1:5000';
 
   static const String _envApiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
     defaultValue: '',
   );
 
+  static String? _resolvedBaseUrl;
+
+  static void setResolvedBaseUrl(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isNotEmpty) _resolvedBaseUrl = trimmed;
+  }
+
+  /// Local Node staging (`npm run dev` on port 5000).
+  static bool get isLocalStaging {
+    final u = apiBaseUrl.toLowerCase();
+    if (u.contains('bldtrack.ai') || u.contains('avidus')) return false;
+    return u.contains(':5000');
+  }
+
   static String get apiBaseUrl {
+    if (_resolvedBaseUrl != null && _resolvedBaseUrl!.isNotEmpty) {
+      return _resolvedBaseUrl!;
+    }
     if (_envApiBaseUrl.isNotEmpty) return _envApiBaseUrl;
     if (kDebugMode && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (!kIsWeb && Platform.isWindows) {
+        return localAndroidAdbReverseBaseUrl;
+      }
       return localEmulatorApiBaseUrl;
     }
     return liveApiBaseUrl;
@@ -55,12 +81,13 @@ class ApiConfig {
     return u.contains('127.0.0.1:8787') || u.contains('localhost:8787');
   }
 
-  /// Shown on auth screens in debug builds.
+  /// Shown on auth screens in debug only (never in release / store builds).
   static String get debugLabel {
     if (!kDebugMode) return '';
     if (isLiveApiProxy) return 'API: live (via proxy $apiBaseUrl)';
-    if (apiBaseUrl == liveApiBaseUrl || isLiveApi) return 'API: live ($apiBaseUrl)';
-    return 'API: $apiBaseUrl';
+    if (isLocalStaging) return 'API: $apiBaseUrl';
+    if (!isLiveApi && _envApiBaseUrl.isNotEmpty) return 'API: $apiBaseUrl';
+    return '';
   }
 
   static bool get isLikelyWebCorsIssue =>

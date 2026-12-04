@@ -6,18 +6,26 @@ import 'package:http_parser/http_parser.dart';
 import 'package:path/path.dart' as p;
 
 import '../config/api_config.dart';
+import '../config/app_build_info.dart';
 import '../storage/token_storage.dart';
 import 'api_exception.dart';
+import 'unsupported_backend.dart';
 
 typedef UnauthorizedHandler = void Function();
+typedef AppUpdateRequiredHandler = void Function(AppUpdateRequiredInfo info, String? message);
+typedef ShouldClearSessionOn401 = bool Function();
 
 /// Shared Dio client for `/api/v1` — same contract as the React app.
 class ApiClient {
   ApiClient({
     required TokenStorage tokenStorage,
     UnauthorizedHandler? onUnauthorized,
+    AppUpdateRequiredHandler? onAppUpdateRequired,
+    ShouldClearSessionOn401? shouldClearSessionOn401,
   })  : _tokenStorage = tokenStorage,
-        _onUnauthorized = onUnauthorized {
+        _onUnauthorized = onUnauthorized,
+        _onAppUpdateRequired = onAppUpdateRequired,
+        _shouldClearSessionOn401 = shouldClearSessionOn401 {
     _dio = Dio(
       BaseOptions(
         baseUrl: ApiConfig.apiV1Base,
@@ -33,9 +41,26 @@ class ApiClient {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          final token = await _tokenStorage.getAccessToken();
-          if (token != null && token.isNotEmpty) {
-            options.headers['Authorization'] = 'Bearer $token';
+          if (_isBlockedAdminSubscriptionMutation(options)) {
+            return handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.cancel,
+                error: ApiException(
+                  message:
+                      'Creating subscription plans from the mobile app is not allowed.',
+                ),
+              ),
+            );
+          }
+          options.headers.addAll(AppBuildInfo.mobileHeaders);
+          final public = options.extra['public'] == true ||
+              _isPublicPath(options.path);
+          if (!public) {
+            final token = await _tokenStorage.getAccessToken();
+            if (token != null && token.isNotEmpty) {
+              options.headers['Authorization'] = 'Bearer $token';
+            }
           }
           if (options.data is FormData) {
             options.headers.remove('Content-Type');
@@ -43,10 +68,23 @@ class ApiClient {
           handler.next(options);
         },
         onError: (error, handler) async {
-          if (error.response?.statusCode == 401 &&
-              !_isPublicAuthPath(error.requestOptions.path)) {
-            await _tokenStorage.clear();
-            _onUnauthorized?.call();
+          final status = error.response?.statusCode;
+          final body = error.response?.data;
+          if (status == 426 && body is Map<String, dynamic>) {
+            final info = AppUpdateRequiredInfo.fromResponse(body);
+            if (info != null) {
+              _onAppUpdateRequired?.call(
+                info,
+                body['message']?.toString(),
+              );
+            }
+          }
+          if (status == 401 && !_isPublicPath(error.requestOptions.path)) {
+            final clear = _shouldClearSessionOn401?.call() ?? true;
+            if (clear) {
+              await _tokenStorage.clear();
+              _onUnauthorized?.call();
+            }
           }
           handler.next(error);
         },
@@ -54,17 +92,40 @@ class ApiClient {
     );
   }
 
+  static const publicExtra = {'public': true};
+
   late final Dio _dio;
   final TokenStorage _tokenStorage;
   final UnauthorizedHandler? _onUnauthorized;
+  final AppUpdateRequiredHandler? _onAppUpdateRequired;
+  final ShouldClearSessionOn401? _shouldClearSessionOn401;
 
-  bool _isPublicAuthPath(String path) {
+  bool _isPublicPath(String path) {
     return path.contains('/auth/login') ||
         path.contains('/auth/register-organization') ||
-        path.contains('/auth/check-registration');
+        path.contains('/auth/check-registration') ||
+        path.contains('/app/config') ||
+        path.endsWith('/health');
+  }
+
+  /// Subscription plan **creation** is admin/web-server only (`POST /subscriptions/plans`).
+  bool _isBlockedAdminSubscriptionMutation(RequestOptions options) {
+    if (!BackendCapability.subscriptionPlanCreate) {
+      final method = options.method.toUpperCase();
+      if (method == 'POST' || method == 'PUT' || method == 'PATCH') {
+        final path = options.path.toLowerCase();
+        if (path.contains('/subscriptions/plans')) return true;
+      }
+    }
+    return false;
   }
 
   Dio get dio => _dio;
+
+  /// After [StagingApiResolver] picks a working staging host.
+  void syncStagingBaseUrl() {
+    _dio.options.baseUrl = ApiConfig.apiV1Base;
+  }
 
   Future<Response<T>> get<T>(
     String path, {
@@ -257,10 +318,19 @@ class ApiClient {
     }
   }
 
-  Future<Response<T>> _request<T>(Future<Response<T>> Function() run) async {
+  Future<Response<T>> _request<T>(
+    Future<Response<T>> Function() run, {
+    int attempt = 0,
+  }) async {
     try {
       return await run();
     } on DioException catch (e) {
+      final status = e.response?.statusCode;
+      if (status == 429 && attempt < 2) {
+        final wait = Duration(milliseconds: 800 * (attempt + 1));
+        await Future<void>.delayed(wait);
+        return _request(run, attempt: attempt + 1);
+      }
       throw ApiException.fromDio(e);
     }
   }

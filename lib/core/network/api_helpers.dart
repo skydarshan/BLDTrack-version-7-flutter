@@ -175,6 +175,9 @@ String? flutterNotificationPath(String? link) {
   final queryAt = path.indexOf('?');
   if (queryAt >= 0) path = path.substring(0, queryAt);
 
+  if (path == '/dashboard/approvals' || path == '/approvals') {
+    return '/pms/actions';
+  }
   if (path.startsWith('/dashboard/dpr-approvals') ||
       path.startsWith('/daily-progress-reports/approvals')) {
     return open.isEmpty ? '/pms/dpr/approvals' : '/pms/dpr/approvals?open=$open';
@@ -198,8 +201,28 @@ String? flutterNotificationPath(String? link) {
       path.startsWith('/pms/') ||
       path.startsWith('/dmr/') ||
       path == '/notifications' ||
+      path == '/notification-preferences' ||
+      path == '/profile' ||
       path == '/billing') {
     return path;
+  }
+
+  if (path.startsWith('/dashboard/profile')) return '/profile';
+  if (path.startsWith('/dashboard/notification-preferences')) {
+    return '/notification-preferences';
+  }
+  if (path.startsWith('/dashboard/task-ready-completion')) {
+    return open.isEmpty ? '/pms/approvals?step=ready' : '/pms/tasks/$open';
+  }
+
+  final constraint = RegExp(
+    r'^/(?:dashboard/)?projects/([a-fA-F0-9]{24})/constraints(?:/([a-fA-F0-9]{24}))?$',
+  ).firstMatch(path);
+  if (constraint != null) {
+    final nested = constraint.group(2) ?? '';
+    final id = nested.isNotEmpty ? nested : open;
+    final query = id.isEmpty ? '' : '?open=$id';
+    return '/pms/projects/${constraint.group(1)}/constraints$query';
   }
 
   final nestedTask = RegExp(
@@ -211,9 +234,9 @@ String? flutterNotificationPath(String? link) {
   if (taskId != null) return '/pms/tasks/${taskId[1]}';
   if (path == '/tasks/approvals/pending' ||
       path == '/tasks/completions/ready' ||
-      path.startsWith('/dashboard/task-approvals') ||
-      path.startsWith('/dashboard/task-ready-completion')) {
-    return open.isEmpty ? '/pms/approvals' : '/pms/tasks/$open';
+      path.startsWith('/dashboard/task-approvals')) {
+    if (open.isNotEmpty) return '/pms/tasks/$open';
+    return '/pms/approvals?step=final';
   }
   if (path.startsWith('/dashboard/tasks')) {
     return open.isEmpty ? '/pms/tasks' : '/pms/tasks/$open';
@@ -313,6 +336,18 @@ String notificationRouteFor(Map<String, dynamic> row) {
       return entityId == null ? '/pms/dpr' : '/pms/dpr/$entityId';
     case 'dpr_missing':
       return '/pms/dpr?tab=missing';
+    case 'document_pending_approval':
+    case 'document_revised':
+    case 'document_approved':
+    case 'document_expiring':
+      return entityId == null ? '/pms/documents' : '/pms/documents/$entityId';
+    case 'constraint_assigned':
+    case 'constraint_due_soon':
+    case 'constraint_overdue': {
+      if (projectId == null) return '/pms/projects';
+      final query = entityId == null ? '' : '?open=$entityId';
+      return '/pms/projects/$projectId/constraints$query';
+    }
   }
 
   if (entityId == null) return '/notifications';
@@ -325,6 +360,12 @@ String notificationRouteFor(Map<String, dynamic> row) {
       return '/pms/tasks/$entityId';
     case 'project':
       return '/pms/projects/$entityId';
+    case 'document':
+    case 'drawing':
+      return '/pms/documents/$entityId';
+    case 'constraint':
+      if (projectId == null) return '/pms/projects';
+      return '/pms/projects/$projectId/constraints?open=$entityId';
     case 'requisition':
     case 'requisition_request':
       return '/procurement/rr/$entityId';
@@ -397,6 +438,10 @@ List<dynamic> unwrapDataList(Map<String, dynamic>? root) {
       'siteStaff',
       'roles',
       'projects',
+      'templates',
+      'inspections',
+      'snags',
+      'documents',
       'comments',
       'requisitionRequests',
       'transfers',

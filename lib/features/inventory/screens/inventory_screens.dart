@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -21,6 +22,32 @@ import '../../pms/utils/site_options.dart';
 import '../../pms/widgets/pickers.dart';
 import '../../pms/widgets/pms_widgets.dart';
 import '../../settings/services/settings_apis.dart';
+import '../../settings/utils/permissions.dart';
+
+bool canScrapeDisposal(BuildContext context, String action) {
+  final perms = Permissions(context.read<AuthProvider>().user);
+  return perms.isSuperAdmin || perms.can('scrape-disposal', action);
+}
+
+bool canMaterialIssue(BuildContext context, String action) {
+  final perms = Permissions(context.read<AuthProvider>().user);
+  return perms.isSuperAdmin || perms.can('material-issue', action);
+}
+
+bool canIntersiteInventory(BuildContext context, String action) {
+  final perms = Permissions(context.read<AuthProvider>().user);
+  return perms.isSuperAdmin || perms.can('intersite-inventory', action);
+}
+
+bool canDeleteScrapRecord(Map<String, dynamic>? row) {
+  final status = workflowStatus(row);
+  return status.isNotEmpty && status != 'Closed';
+}
+
+bool canDeleteOpenTransferRecord(Map<String, dynamic>? row) {
+  final status = workflowStatus(row);
+  return status.isEmpty || status == 'Pending' || status == 'Approved';
+}
 
 Future<void> shareInventoryFile(
   BuildContext context, {
@@ -483,11 +510,14 @@ class _ImrListScreenState extends State<ImrListScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _loadSites();
-      if (mounted) await _loadFilterOptions();
-      if (mounted) await _load();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  Future<void> _bootstrap() async {
+    unawaited(_loadSites());
+    unawaited(_loadFilterOptions());
+    if (!mounted) return;
+    await _load();
   }
 
   @override
@@ -527,8 +557,8 @@ class _ImrListScreenState extends State<ImrListScreen> {
       _loading = true;
       _error = null;
     });
-    final issueDate = isoDateOnly(_date);
-    final issueDateTo = issueDate == null ? null : '$issueDate~';
+    final issueDate = apiDayDmy(_date);
+    final issueDateTo = issueDate;
     try {
       final res = await context.read<AppServices>().inventory.listImr({
         'page': _page,
@@ -612,6 +642,11 @@ class _ImrListScreenState extends State<ImrListScreen> {
       _page = 1;
     });
     _load();
+  }
+
+  Future<void> _editSlip(String id) async {
+    final updated = await context.push<bool>('/inventory/imr/$id/edit');
+    if (updated == true && mounted) _load();
   }
 
   Future<void> _deleteSlip(String id) async {
@@ -1070,9 +1105,12 @@ class _ImrListScreenState extends State<ImrListScreen> {
                               subtitle.isEmpty ? 'Issue slip' : subtitle,
                             ),
                             trailing: _RecordActions(
-                              onDelete: id == null
-                                  ? null
-                                  : () => _deleteSlip(id),
+                              onEdit: id != null && canMaterialIssue(context, 'create')
+                                  ? () => _editSlip(id)
+                                  : null,
+                              onDelete: id != null && canMaterialIssue(context, 'create')
+                                  ? () => _deleteSlip(id)
+                                  : null,
                             ),
                             onTap: id == null
                                 ? null
@@ -1137,6 +1175,13 @@ class _ImrDetailScreenState extends State<ImrDetailScreen> {
     }
   }
 
+  Future<void> _editSlip() async {
+    final updated = await context.push<bool>('/inventory/imr/${widget.id}/edit');
+    if (!mounted || updated != true) return;
+    _changed = true;
+    _load();
+  }
+
   Future<void> _deleteSlip() async {
     final ok = await confirmAction(
       context,
@@ -1160,6 +1205,7 @@ class _ImrDetailScreenState extends State<ImrDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final doc = _doc;
+    final canManage = canMaterialIssue(context, 'create');
     final items = asMapList(
       doc?['items'] is List ? doc!['items'] as List : const [],
     );
@@ -1173,23 +1219,18 @@ class _ImrDetailScreenState extends State<ImrDetailScreen> {
         appBar: AppBar(
           title: Text(doc?['issueSlip_number']?.toString() ?? 'Issue slip'),
           actions: [
-            IconButton(
-              tooltip: 'Edit',
-              onPressed: () async {
-                final updated = await context.push<bool>(
-                  '/inventory/imr/${widget.id}/edit',
-                );
-                if (!mounted || updated != true) return;
-                _changed = true;
-                _load();
-              },
-              icon: const Icon(Icons.edit_outlined),
-            ),
-            IconButton(
-              tooltip: 'Delete',
-              onPressed: _deleteSlip,
-              icon: const Icon(Icons.delete_outline),
-            ),
+            if (canManage && doc != null)
+              IconButton(
+                tooltip: 'Edit',
+                onPressed: _editSlip,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+            if (canManage && doc != null)
+              IconButton(
+                tooltip: 'Delete',
+                onPressed: _deleteSlip,
+                icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
+              ),
           ],
         ),
         body: _loading
@@ -1346,6 +1387,31 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
   Map<String, dynamic>? _asRow(dynamic value) {
     if (value is Map) return Map<String, dynamic>.from(value);
     return null;
+  }
+
+  Future<void> _deleteFromEdit() async {
+    final id = widget.recordId;
+    if (id == null || id.isEmpty) return;
+    if (!canMaterialIssue(context, 'create')) {
+      showPmsSnack(context, 'No permission to delete', error: true);
+      return;
+    }
+    final ok = await confirmAction(
+      context,
+      title: 'Delete issue slip?',
+      message:
+          'Issued quantity will be returned to stock. This cannot be undone.',
+      confirmLabel: 'Delete',
+    );
+    if (!ok || !mounted) return;
+    try {
+      await context.read<AppServices>().inventory.deleteImr(id);
+      if (!mounted) return;
+      showPmsSnack(context, 'Issue slip deleted');
+      context.pop(true);
+    } on ApiException catch (e) {
+      if (mounted) showPmsSnack(context, e.message, error: true);
+    }
   }
 
   Future<void> _loadExisting() async {
@@ -1852,6 +1918,14 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
               ? 'Edit issue slip'
               : 'Materials Requisition / Issue Slip',
         ),
+        actions: [
+          if (widget.isEdit && canMaterialIssue(context, 'create'))
+            IconButton(
+              tooltip: 'Delete',
+              onPressed: _deleteFromEdit,
+              icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
+            ),
+        ],
       ),
       body: ListView(
         padding: AppTheme.formPadding,
@@ -2250,10 +2324,13 @@ class _TransferListScreenState extends State<TransferListScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _loadSites();
-      if (mounted) await _load();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  Future<void> _bootstrap() async {
+    unawaited(_loadSites());
+    if (!mounted) return;
+    await _load();
   }
 
   @override
@@ -2762,6 +2839,7 @@ class _TransferListScreenState extends State<TransferListScreen> {
                           );
                         }
                         final row = _items[i];
+                        final id = idOf(row);
                         final lines = lineItemsOf(row);
                         final date = firstNonNull(row, [
                           'dispatch_date',
@@ -2802,10 +2880,13 @@ class _TransferListScreenState extends State<TransferListScreen> {
                               ].join('\n'),
                             ),
                             trailing: _RecordActions(
-                              onDelete: () => _deleteTransfer(row),
+                              onDelete: id != null &&
+                                      canIntersiteInventory(context, 'create') &&
+                                      _canDeleteTransfer(row)
+                                  ? () => _deleteTransfer(row)
+                                  : null,
                             ),
                             onTap: () async {
-                              final id = idOf(row);
                               if (id == null) return;
                               final changed = await context.push<bool>(
                                 '/inventory/transfers/$id',
@@ -3064,6 +3145,8 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
   Widget build(BuildContext context) {
     final doc = _doc;
     final status = workflowStatus(doc);
+    final canManage = canIntersiteInventory(context, 'create');
+    final showDeleteActions = canManage && canDeleteOpenTransferRecord(doc);
     final action = switch (status) {
       'Pending' => FilledButton(
         onPressed: _approve,
@@ -3089,23 +3172,12 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
         appBar: AppBar(
           title: Text(doc?['transfer_number']?.toString() ?? 'Transfer'),
           actions: [
-            IconButton(
-              tooltip: 'Edit',
-              onPressed: () async {
-                final updated = await context.push<bool>(
-                  '/inventory/transfers/${widget.id}/edit',
-                );
-                if (!mounted || updated != true) return;
-                _changed = true;
-                _load();
-              },
-              icon: const Icon(Icons.edit_outlined),
-            ),
-            IconButton(
-              tooltip: 'Delete',
-              onPressed: _deleteOpenTransfer,
-              icon: const Icon(Icons.delete_outline),
-            ),
+            if (showDeleteActions)
+              IconButton(
+                tooltip: 'Delete',
+                onPressed: _deleteOpenTransfer,
+                icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
+              ),
           ],
         ),
         body: _loading
@@ -3185,6 +3257,17 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
                         ),
                       ),
                   if (action != null) ...[const SizedBox(height: 16), action],
+                  if (showDeleteActions) ...[
+                    const SizedBox(height: 16),
+                    OutlinedButton.icon(
+                      onPressed: _deleteOpenTransfer,
+                      icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
+                      label: const Text(
+                        'Delete transfer',
+                        style: TextStyle(color: AppTheme.danger),
+                      ),
+                    ),
+                  ],
                 ],
               ),
       ),
@@ -3193,10 +3276,7 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
 }
 
 class TransferCreateScreen extends StatefulWidget {
-  const TransferCreateScreen({super.key, this.transferId});
-
-  final String? transferId;
-  bool get isEdit => transferId != null && transferId!.isNotEmpty;
+  const TransferCreateScreen({super.key});
 
   @override
   State<TransferCreateScreen> createState() => _TransferCreateScreenState();
@@ -3236,86 +3316,10 @@ class _TransferCreateScreenState extends State<TransferCreateScreen> {
           _siteOptions = sites;
           _catalog = items;
         });
-        if (widget.isEdit) await _loadExisting();
       } on ApiException catch (e) {
         if (mounted) showPmsSnack(context, e.message, error: true);
       }
     });
-  }
-
-  bool _locked = false;
-  String _lockMessage = '';
-
-  Future<void> _loadExisting() async {
-    try {
-      final doc = await context.read<AppServices>().inventory.getTransfer(
-        widget.transferId!,
-      );
-      if (!mounted) return;
-      final status = workflowStatus(doc);
-      final editable =
-          status == 'Pending' || status == 'Approved' || status.isEmpty;
-      final previous = List<_TransferLine>.from(_lines);
-      final next = <_TransferLine>[];
-      for (final raw in lineItemsOf(doc)) {
-        final line = _TransferLine();
-        final itemRef = raw['item_id'] is Map
-            ? Map<String, dynamic>.from(raw['item_id'] as Map)
-            : null;
-        line.itemId = idOf(raw['item_id']);
-        line.itemLabel = itemLabel(raw, fallback: 'Item');
-        final catalogName =
-            _catalogById(line.itemId)?['item_name']?.toString().trim() ?? '';
-        if (catalogName.isNotEmpty &&
-            (line.itemLabel.isEmpty ||
-                line.itemLabel == 'Item' ||
-                looksLikeObjectId(line.itemLabel))) {
-          line.itemLabel = catalogName;
-        }
-        final catalogUom = _uomFor(line.itemId);
-        final nestedUom = labelOf(itemRef?['uom'] ?? raw['uom'], fallback: '');
-        line.uom = catalogUom != '—'
-            ? catalogUom
-            : (nestedUom.isEmpty ? '—' : nestedUom);
-        final qty =
-            asNum(raw['requested_quantity']) ?? asNum(raw['quantity']) ?? 0;
-        line.qty.text = qty == qty.roundToDouble()
-            ? qty.toInt().toString()
-            : qty.toString();
-        line.remarks.text = raw['remarks']?.toString() ?? '';
-        next.add(line);
-      }
-      final created = DateTime.tryParse(
-        '${doc['createdAt'] ?? doc['created_at'] ?? ''}',
-      );
-      setState(() {
-        _origin = idOf(doc['origin_site']);
-        _originLabel = _siteOptionLabel(_origin, labelOf(doc['origin_site']));
-        _dest = idOf(doc['destination_site']);
-        _destLabel = _siteOptionLabel(_dest, labelOf(doc['destination_site']));
-        _type = doc['inventoryType']?.toString().isNotEmpty == true
-            ? doc['inventoryType'].toString()
-            : _type;
-        _transferNumber = doc['transfer_number']?.toString() ?? '';
-        _notes.text = doc['notes']?.toString() ?? '';
-        if (created != null) _requestDate = created.toLocal();
-        _locked = !editable;
-        _lockMessage = editable
-            ? ''
-            : 'Only pending or approved transfers can be edited';
-        _lines
-          ..clear()
-          ..addAll(next.isEmpty ? [_TransferLine()] : next);
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        for (final line in previous) {
-          line.dispose();
-        }
-      });
-      await _reloadStock();
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
   }
 
   @override
@@ -3552,10 +3556,6 @@ class _TransferCreateScreenState extends State<TransferCreateScreen> {
       showPmsSnack(context, _fieldErrors.messages.first, error: true);
       return;
     }
-    if (_locked) {
-      showPmsSnack(context, _lockMessage, error: true);
-      return;
-    }
     setState(() => _saving = true);
     try {
       final payload = {
@@ -3565,18 +3565,10 @@ class _TransferCreateScreenState extends State<TransferCreateScreen> {
         'notes': _notes.text.trim(),
         'items': items,
       };
-      final inventory = context.read<AppServices>().inventory;
-      if (widget.isEdit) {
-        await inventory.updateTransfer(widget.transferId!, payload);
-      } else {
-        await inventory.createTransfer(payload);
-      }
+      await context.read<AppServices>().inventory.createTransfer(payload);
       if (!mounted) return;
-      await showSavedConfirmation(
-        context,
-        widget.isEdit ? 'Transfer updated' : 'Transfer created',
-      );
-      if (mounted) context.pop(widget.isEdit ? true : null);
+      await showSavedConfirmation(context, 'Transfer created');
+      if (mounted) context.pop();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -3593,11 +3585,7 @@ class _TransferCreateScreenState extends State<TransferCreateScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.isEdit ? 'Edit transfer' : 'New inter-site transfer',
-        ),
-      ),
+      appBar: AppBar(title: const Text('New inter-site transfer')),
       body: ListView(
         padding: AppTheme.formPadding,
         children: [
@@ -3629,11 +3617,7 @@ class _TransferCreateScreenState extends State<TransferCreateScreen> {
                   _destLabel = '';
                 }
               });
-              if (widget.isEdit) {
-                await _reloadStock();
-              } else {
-                await _afterOriginPicked();
-              }
+              await _afterOriginPicked();
             },
           ),
           const SizedBox(height: 12),
@@ -3685,11 +3669,6 @@ class _TransferCreateScreenState extends State<TransferCreateScreen> {
             child: Text(formatDate(_requestDate.toIso8601String())),
           ),
           const SizedBox(height: 12),
-          if (_locked)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: ErrorBanner(message: _lockMessage),
-            ),
           AppDropdownFormField<String>(
             key: ValueKey('xfer-type-$_type'),
             initialValue: _type,
@@ -3835,14 +3814,8 @@ class _TransferCreateScreenState extends State<TransferCreateScreen> {
             ),
           const SizedBox(height: 16),
           FilledButton(
-            onPressed: _saving || _locked ? null : _save,
-            child: Text(
-              _saving
-                  ? 'Saving…'
-                  : widget.isEdit
-                  ? 'Update transfer'
-                  : 'Create transfer',
-            ),
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? 'Saving…' : 'Create transfer'),
           ),
         ],
       ),
@@ -3887,10 +3860,13 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _loadSites();
-      if (mounted) await _load();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  Future<void> _bootstrap() async {
+    unawaited(_loadSites());
+    if (!mounted) return;
+    await _load();
   }
 
   Future<void> _loadSites() async {
@@ -3945,10 +3921,11 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
     try {
       final res = await context.read<AppServices>().inventory.listScrap({
         'page': _page,
-        'limit': _search.isEmpty ? 20 : 100,
+        'limit': 20,
         'sortBy': _sortBy,
         'sortOrder': _sortOrder,
         if (_siteId != null) 'site_id': _siteId,
+        if (_search.isNotEmpty) 'search': _search,
       });
       if (!mounted) return;
       setState(() {
@@ -3990,12 +3967,25 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
     await _load();
   }
 
-  Future<void> _deleteScrap(String id) async {
+  Future<void> _deleteScrap(Map<String, dynamic> row) async {
+    final id = idOf(row);
+    if (id == null) return;
+    if (!canDeleteScrapRecord(row)) {
+      showPmsSnack(
+        context,
+        'Closed scrapes cannot be deleted — stock was already deducted.',
+        error: true,
+      );
+      return;
+    }
+    if (!canScrapeDisposal(context, 'approval')) {
+      showPmsSnack(context, 'No permission to delete scrap', error: true);
+      return;
+    }
     final ok = await confirmAction(
       context,
       title: 'Delete scrap?',
-      message:
-          'If this scrap is already closed, the quantity is returned to stock. This cannot be undone.',
+      message: 'This permanently removes the scrape record. This cannot be undone.',
       confirmLabel: 'Delete',
     );
     if (!ok || !mounted) return;
@@ -4003,16 +3993,19 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
       await context.read<AppServices>().inventory.deleteScrap(id);
       if (!mounted) return;
       showPmsSnack(context, 'Scrap deleted');
-      _load();
+      await _load();
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
+    } catch (_) {
+      if (mounted) {
+        showPmsSnack(context, 'Delete failed. Try again.', error: true);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final pages = paginationTotalPages(_pagination);
-    final visible = _items.where(_matchesScrap).toList();
     return Scaffold(
       appBar: AppBar(
         title: const StaggeredEntrance(
@@ -4044,15 +4037,17 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
           const PressScale(child: WorkspaceSwitcherButton()),
         ],
       ),
-      floatingActionButton: PressScale(
-        child: FloatingActionButton(
-          onPressed: () async {
-            await context.push('/inventory/scrap/new');
-            if (mounted) _load();
-          },
-          child: const Icon(Icons.add),
-        ),
-      ),
+      floatingActionButton: canScrapeDisposal(context, 'create')
+          ? PressScale(
+              child: FloatingActionButton(
+                onPressed: () async {
+                  await context.push('/inventory/scrap/new');
+                  if (mounted) _load();
+                },
+                child: const Icon(Icons.add),
+              ),
+            )
+          : null,
       body: Column(
         children: [
           StaggeredEntrance(
@@ -4105,7 +4100,7 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
           Expanded(
             child: StaggeredEntrance(
               active: !_loading,
-              replayToken: '$_page|$_search|$_siteId|${visible.length}',
+              replayToken: '$_page|$_search|$_siteId|${_items.length}',
               maxIndex: 6,
               slide: 16,
               itemMs: 380,
@@ -4125,7 +4120,7 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
                         ),
                       ],
                     )
-                  : visible.isEmpty
+                  : _items.isEmpty
                   ? EntranceItem(
                       index: 0,
                       child: EmptyListBody(
@@ -4137,10 +4132,10 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
                     )
                   : ListView.separated(
                       padding: AppTheme.formPadding,
-                      itemCount: visible.length + 1,
+                      itemCount: _items.length + 1,
                       separatorBuilder: (_, _) => const SizedBox(height: 8),
                       itemBuilder: (context, i) {
-                        if (i == visible.length) {
+                        if (i == _items.length) {
                           return EntranceItem(
                             index: 6,
                             child: ListPaginationRow(
@@ -4161,7 +4156,7 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
                           ),
                           );
                         }
-                        final row = visible[i];
+                        final row = _items[i];
                         final id = idOf(row);
                         return EntranceItem(
                           index: i,
@@ -4186,9 +4181,12 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
                               labelOf(row['site_id'] ?? row['site']),
                             ),
                             trailing: _RecordActions(
-                              onDelete: id == null
-                                  ? null
-                                  : () => _deleteScrap(id),
+                              onDelete:
+                                  id != null &&
+                                      canDeleteScrapRecord(row) &&
+                                      canScrapeDisposal(context, 'approval')
+                                  ? () => _deleteScrap(row)
+                                  : null,
                             ),
                             onTap: id == null
                                 ? null
@@ -4253,21 +4251,23 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
     }
   }
 
-  Future<void> _edit() async {
-    final updated = await context.push<bool>(
-      '/inventory/scrap/${widget.id}/edit',
-    );
-    if (!mounted || updated != true) return;
-    _changed = true;
-    _load();
-  }
-
   Future<void> _delete() async {
+    if (!canDeleteScrapRecord(_doc)) {
+      showPmsSnack(
+        context,
+        'Closed scrapes cannot be deleted — stock was already deducted.',
+        error: true,
+      );
+      return;
+    }
+    if (!canScrapeDisposal(context, 'approval')) {
+      showPmsSnack(context, 'No permission to delete scrap', error: true);
+      return;
+    }
     final ok = await confirmAction(
       context,
       title: 'Delete scrap?',
-      message:
-          'If this scrap is already closed, the quantity is returned to stock. This cannot be undone.',
+      message: 'This permanently removes the scrape record. This cannot be undone.',
       confirmLabel: 'Delete',
     );
     if (!ok || !mounted) return;
@@ -4279,6 +4279,10 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
       context.pop(true);
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
+    } catch (_) {
+      if (mounted) {
+        showPmsSnack(context, 'Delete failed. Try again.', error: true);
+      }
     }
   }
 
@@ -4296,9 +4300,69 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
     }
   }
 
-  Future<void> _close() async {
+  Future<void> _reject() async {
+    final ok = await confirmAction(
+      context,
+      title: 'Reject scrap?',
+      message: 'This will mark the scrape as rejected.',
+      confirmLabel: 'Reject',
+    );
+    if (!ok || !mounted) return;
     try {
-      await context.read<AppServices>().inventory.closeScrap(widget.id);
+      await context.read<AppServices>().inventory.approveScrap(widget.id, {
+        'status': 'Rejected',
+      });
+      if (!mounted) return;
+      _changed = true;
+      showPmsSnack(context, 'Rejected');
+      _load();
+    } on ApiException catch (e) {
+      if (mounted) showPmsSnack(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _close() async {
+    final notesCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Close scrap'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Closing deducts stock (FIFO) and records inventory out. Only approved scrapes can be closed.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: notesCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Notes (optional)',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirm close'),
+          ),
+        ],
+      ),
+    );
+    final notes = notesCtrl.text.trim();
+    notesCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+    try {
+      await context.read<AppServices>().inventory.closeScrap(widget.id, {
+        if (notes.isNotEmpty) 'notes': notes,
+      });
       if (!mounted) return;
       _changed = true;
       showPmsSnack(context, 'Closed');
@@ -4313,6 +4377,9 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
     final doc = _doc;
     final status = workflowStatus(doc);
     final notes = doc?['notes']?.toString().trim() ?? '';
+    final canApprove = canScrapeDisposal(context, 'approval');
+    final showDelete =
+        canApprove && doc != null && canDeleteScrapRecord(doc);
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -4323,16 +4390,12 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
         appBar: AppBar(
           title: Text(doc?['scrap_number']?.toString() ?? 'Scrap'),
           actions: [
-            IconButton(
-              tooltip: 'Edit',
-              onPressed: _edit,
-              icon: const Icon(Icons.edit_outlined),
-            ),
-            IconButton(
-              tooltip: 'Delete',
-              onPressed: _delete,
-              icon: const Icon(Icons.delete_outline),
-            ),
+            if (showDelete)
+              IconButton(
+                tooltip: 'Delete',
+                onPressed: _delete,
+                icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
+              ),
           ],
         ),
         body: _loading
@@ -4352,18 +4415,37 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
                   if (notes.isNotEmpty) Text('Notes: $notes'),
                   const Divider(height: 32),
                   NamedItemLines(items: lineItemsOf(doc)),
-                  if (status == 'Pending' || status == 'Rejected') ...[
+                  if (canApprove && status == 'Pending') ...[
                     const SizedBox(height: 16),
                     FilledButton(
                       onPressed: _approve,
                       child: const Text('Approve'),
                     ),
-                  ],
-                  if (status == 'Approved') ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 8),
                     OutlinedButton(
+                      onPressed: _reject,
+                      child: const Text(
+                        'Reject',
+                        style: TextStyle(color: AppTheme.danger),
+                      ),
+                    ),
+                  ],
+                  if (canApprove && status == 'Approved') ...[
+                    const SizedBox(height: 16),
+                    FilledButton(
                       onPressed: _close,
-                      child: const Text('Close'),
+                      child: const Text('Close scrap'),
+                    ),
+                  ],
+                  if (showDelete) ...[
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _delete,
+                      icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
+                      label: const Text(
+                        'Delete scrap',
+                        style: TextStyle(color: AppTheme.danger),
+                      ),
                     ),
                   ],
                 ],
@@ -4374,10 +4456,7 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
 }
 
 class ScrapCreateScreen extends StatefulWidget {
-  const ScrapCreateScreen({super.key, this.recordId});
-
-  final String? recordId;
-  bool get isEdit => recordId != null && recordId!.isNotEmpty;
+  const ScrapCreateScreen({super.key});
 
   @override
   State<ScrapCreateScreen> createState() => _ScrapCreateScreenState();
@@ -4397,44 +4476,41 @@ class _ScrapLine {
 
 class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
   String? _siteId;
-  String? _originalSiteId;
   String _siteLabel = '';
   String _type = 'Project BOQ';
   String _number = '';
-  String _originalNumber = '';
   final _notes = TextEditingController();
   final List<_ScrapLine> _lines = [_ScrapLine()];
   List<Map<String, dynamic>> _sites = [];
   List<Map<String, dynamic>> _catalog = [];
   bool _saving = false;
-  bool _loadingDoc = false;
-  bool _locked = false;
-  String _lockMessage = '';
   final _fieldErrors = FieldErrors();
 
   @override
   void initState() {
     super.initState();
-    if (widget.isEdit) _loadingDoc = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final s = context.read<SettingsApis>();
-      final sites = await s.sites.listAll({
-        'sortBy': 'site_name',
-        'sortOrder': 'asc',
-      });
-      final items = await s.items.listAll({
-        'sortBy': 'item_name',
-        'sortOrder': 'asc',
-      });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrap());
+  }
+
+  Future<void> _bootstrap() async {
+    final s = context.read<SettingsApis>();
+    try {
+      final sitesItems = await Future.wait([
+        s.sites.listAll({'sortBy': 'site_name', 'sortOrder': 'asc'}),
+        s.items.listAll({'sortBy': 'item_name', 'sortOrder': 'asc'}),
+      ]);
       if (!mounted) return;
       setState(() {
-        _sites = sites;
-        _catalog = items;
+        _sites = sitesItems[0];
+        _catalog = sitesItems[1];
       });
-      if (widget.isEdit) {
-        await _loadExisting();
+    } on ApiException catch (e) {
+      if (mounted) showPmsSnack(context, e.message, error: true);
+    } catch (_) {
+      if (mounted) {
+        showPmsSnack(context, 'Could not load scrap form', error: true);
       }
-    });
+    }
   }
 
   Map<String, dynamic>? _catalogById(String? id) {
@@ -4443,69 +4519,6 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
       if (idOf(row) == id) return row;
     }
     return null;
-  }
-
-  Future<void> _loadExisting() async {
-    try {
-      final doc = await context.read<AppServices>().inventory.getScrap(
-        widget.recordId!,
-      );
-      if (!mounted) return;
-      final status = workflowStatus(doc);
-      final previous = List<_ScrapLine>.from(_lines);
-      final next = <_ScrapLine>[];
-      for (final raw in lineItemsOf(doc)) {
-        final line = _ScrapLine();
-        line.itemId = idOf(raw['item_id']);
-        line.itemLabel = itemLabel(raw, fallback: '');
-        final catalogName =
-            _catalogById(line.itemId)?['item_name']?.toString().trim() ?? '';
-        if (catalogName.isNotEmpty &&
-            (line.itemLabel.isEmpty || looksLikeObjectId(line.itemLabel))) {
-          line.itemLabel = catalogName;
-        }
-        final qty =
-            asNum(raw['requested_quantity']) ?? asNum(raw['quantity']) ?? 1;
-        line.qty.text = qty == qty.roundToDouble()
-            ? qty.toInt().toString()
-            : qty.toString();
-        line.remarks.text = raw['remarks']?.toString() ?? '';
-        next.add(line);
-      }
-      final siteId = idOf(doc['site_id'] ?? doc['site']);
-      var siteLabel = labelOf(doc['site_id'] ?? doc['site'], fallback: '');
-      for (final site in _sites) {
-        if (idOf(site) != siteId) continue;
-        final name = site['site_name']?.toString().trim() ?? '';
-        if (name.isNotEmpty) siteLabel = name;
-        break;
-      }
-      setState(() {
-        _siteId = siteId;
-        _originalSiteId = siteId;
-        _siteLabel = siteLabel == '—' ? '' : siteLabel;
-        final type = doc['inventoryType']?.toString() ?? '';
-        if (type.isNotEmpty) _type = type;
-        _number = doc['scrap_number']?.toString() ?? '';
-        _originalNumber = _number;
-        _notes.text = doc['notes']?.toString() ?? '';
-        _locked = status == 'Closed';
-        _lockMessage = _locked ? 'Closed scrap records cannot be edited' : '';
-        _lines
-          ..clear()
-          ..addAll(next.isEmpty ? [_ScrapLine()] : next);
-        _loadingDoc = false;
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        for (final line in previous) {
-          line.dispose();
-        }
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _loadingDoc = false);
-      showPmsSnack(context, e.message, error: true);
-    }
   }
 
   @override
@@ -4535,10 +4548,6 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
   }
 
   Future<void> _save() async {
-    if (_locked) {
-      showPmsSnack(context, _lockMessage, error: true);
-      return;
-    }
     _fieldErrors.clear();
     _fieldErrors.set('site', requiredSelection(_siteId, 'Site'));
     _fieldErrors.set(
@@ -4580,18 +4589,10 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
             },
         ],
       };
-      final inventory = context.read<AppServices>().inventory;
-      if (widget.isEdit) {
-        await inventory.updateScrap(widget.recordId!, payload);
-      } else {
-        await inventory.createScrap(payload);
-      }
+      await context.read<AppServices>().inventory.createScrap(payload);
       if (!mounted) return;
-      await showSavedConfirmation(
-        context,
-        widget.isEdit ? 'Scrap updated' : 'Scrap created',
-      );
-      if (mounted) context.pop(widget.isEdit ? true : null);
+      await showSavedConfirmation(context, 'Scrap created');
+      if (mounted) context.pop();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -4608,24 +4609,16 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.isEdit ? 'Edit scrap' : 'New scrap')),
-      body: _loadingDoc
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
+      appBar: AppBar(title: const Text('New scrap')),
+      body: ListView(
               padding: AppTheme.formPadding,
               children: [
-                if (_locked)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: ErrorBanner(message: _lockMessage),
-                  ),
                 if (_fieldErrors.hasErrors)
                   ValidationSummaryBanner(messages: _fieldErrors.messages),
                 PickerField(
                   label: 'Site',
                   required: true,
                   valueLabel: _siteLabel,
-                  enabled: !_locked,
                   errorText: _fieldErrors['site'],
                   onTap: () async {
                     final p = await showOptionPicker(
@@ -4643,11 +4636,7 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                       _siteId = p.value;
                       _siteLabel = p.label;
                     });
-                    if (widget.isEdit && p.value == _originalSiteId) {
-                      setState(() => _number = _originalNumber);
-                    } else {
-                      await _assignNumber(p.value);
-                    }
+                    await _assignNumber(p.value);
                   },
                 ),
                 const SizedBox(height: 8),
@@ -4677,14 +4666,11 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                     ),
                     DropdownMenuItem(value: 'Assets', child: Text('Assets')),
                   ],
-                  onChanged: _locked
-                      ? null
-                      : (v) => setState(() => _type = v ?? _type),
+                  onChanged: (v) => setState(() => _type = v ?? _type),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _notes,
-                  enabled: !_locked,
                   maxLines: 3,
                   decoration: const InputDecoration(labelText: 'Notes'),
                 ),
@@ -4716,7 +4702,7 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                                 ),
                               ),
                               const Spacer(),
-                              if (!_locked && _lines.length > 1)
+                              if (_lines.length > 1)
                                 IconButton(
                                   tooltip: 'Delete line',
                                   onPressed: () {
@@ -4737,7 +4723,6 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                           PickerField(
                             label: 'Item',
                             required: true,
-                            enabled: !_locked,
                             valueLabel: _lines[i].itemLabel,
                             errorText: _fieldErrors['items'],
                             onTap: () async {
@@ -4761,7 +4746,6 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                           const SizedBox(height: 12),
                           TextField(
                             controller: _lines[i].qty,
-                            enabled: !_locked,
                             keyboardType: const TextInputType.numberWithOptions(
                               decimal: true,
                             ),
@@ -4773,7 +4757,6 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                           const SizedBox(height: 12),
                           TextField(
                             controller: _lines[i].remarks,
-                            enabled: !_locked,
                             decoration: const InputDecoration(
                               labelText: 'Remarks',
                             ),
@@ -4784,22 +4767,15 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                   ),
                   const SizedBox(height: 8),
                 ],
-                if (!_locked)
-                  OutlinedButton.icon(
-                    onPressed: () => setState(() => _lines.add(_ScrapLine())),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add item'),
-                  ),
+                OutlinedButton.icon(
+                  onPressed: () => setState(() => _lines.add(_ScrapLine())),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add item'),
+                ),
                 const SizedBox(height: 16),
                 FilledButton(
-                  onPressed: _saving || _locked ? null : _save,
-                  child: Text(
-                    _saving
-                        ? 'Saving…'
-                        : widget.isEdit
-                        ? 'Update scrap'
-                        : 'Create scrap',
-                  ),
+                  onPressed: _saving ? null : _save,
+                  child: Text(_saving ? 'Saving…' : 'Create scrap'),
                 ),
               ],
             ),
@@ -4823,24 +4799,39 @@ String workflowStatus(Map<String, dynamic>? doc) {
   return raw;
 }
 
+/// List row actions — same edit/delete icons as detail app bars (e.g. RR, DPR).
 class _RecordActions extends StatelessWidget {
-  const _RecordActions({this.onDelete});
+  const _RecordActions({this.onEdit, this.onDelete});
 
+  final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: 'More',
-      icon: const Icon(Icons.more_vert),
-      onSelected: (value) {
-        if (value == 'delete') onDelete?.call();
-      },
-      itemBuilder: (_) => const [
-        PopupMenuItem(
-          value: 'delete',
-          child: Text('Delete', style: TextStyle(color: AppTheme.danger)),
-        ),
+    final edit = onEdit;
+    final delete = onDelete;
+    if (edit == null && delete == null) return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (edit != null)
+          IconButton(
+            tooltip: 'Edit',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            onPressed: edit,
+            icon: const Icon(Icons.edit_outlined, size: 22),
+          ),
+        if (delete != null)
+          IconButton(
+            tooltip: 'Delete',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            onPressed: delete,
+            icon: const Icon(Icons.delete_outline, size: 22, color: AppTheme.danger),
+          ),
       ],
     );
   }

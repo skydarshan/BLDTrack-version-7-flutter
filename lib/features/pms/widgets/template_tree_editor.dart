@@ -9,6 +9,8 @@ Map<String, dynamic> emptyTemplateTaskNode() => {
       'description': '',
       'priority': 'medium',
       'duration_days': '',
+      'structure_links': <Map<String, dynamic>>[],
+      'work_type_name': '',
       'children': <Map<String, dynamic>>[],
     };
 
@@ -17,11 +19,20 @@ List<Map<String, dynamic>> mapTemplateTasksFromApi(dynamic tasks) {
     if (list is! List) return [];
     return list.map((t) {
       final m = t is Map ? Map<String, dynamic>.from(t) : <String, dynamic>{};
+      final links = m['structure_links'];
       return {
         'title': m['title']?.toString() ?? '',
         'description': m['description']?.toString() ?? '',
         'priority': m['priority']?.toString() ?? 'medium',
         'duration_days': m['duration_days'] != null ? '${m['duration_days']}' : '',
+        'structure_links': links is List
+            ? [
+                for (final link in links)
+                  if (link is Map)
+                    Map<String, dynamic>.from(link),
+              ]
+            : <Map<String, dynamic>>[],
+        'work_type_name': m['work_type_name']?.toString() ?? '',
         'children': mapNodes(m['children']),
       };
     }).toList();
@@ -44,11 +55,24 @@ List<Map<String, dynamic>> serializeTemplateTasks(List<Map<String, dynamic>> tas
                     .toList(),
               )
             : <Map<String, dynamic>>[];
+        final links = t['structure_links'];
         return {
           'title': (t['title'] as String).trim(),
           'description': (t['description']?.toString() ?? '').trim(),
           'priority': t['priority']?.toString() ?? 'medium',
           'duration_days': daysRaw.isEmpty ? null : num.tryParse(daysRaw),
+          'structure_links': links is List
+              ? [
+                  for (var i = 0; i < links.length; i++)
+                    if (links[i] is Map)
+                      {
+                        'path': (links[i] as Map)['path'] ?? [],
+                        'floor_level': (links[i] as Map)['floor_level'],
+                      },
+                ]
+              : <Map<String, dynamic>>[],
+          if ((t['work_type_name']?.toString() ?? '').trim().isNotEmpty)
+            'work_type_name': t['work_type_name'].toString().trim(),
           'children': children,
         };
       })

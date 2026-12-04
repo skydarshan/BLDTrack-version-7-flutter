@@ -116,6 +116,13 @@ void main() {
     );
   });
 
+  test('modelHasLayout is true when buildings or external areas exist', () {
+    expect(modelHasLayout(model), isTrue);
+    expect(modelHasLayout(null), isFalse);
+    expect(modelHasLayout({'buildings': []}), isFalse);
+    expect(modelHasLayout({'external_areas': [{'node_id': 'e1'}]}), isTrue);
+  });
+
   test('cached model must contain every progress node', () {
     final nodes = indexProgressNodes([
       {'node_id': 'b1'},

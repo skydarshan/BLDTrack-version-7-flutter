@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' hide Priority;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -337,6 +338,39 @@ class PushNotificationService extends ChangeNotifier with WidgetsBindingObserver
         presentSound: true,
       ),
     );
+  }
+
+  Future<void> showFcmMessage(RemoteMessage message) async {
+    if (!_enabled || !_pluginReady || _disposed) return;
+    final title = message.notification?.title ?? message.data['title']?.toString() ?? 'BldTrack';
+    final body = message.notification?.body ?? message.data['body']?.toString();
+    final payload = jsonEncode({
+      'type': message.data['type'],
+      'entityId': message.data['id'] ?? message.data['entity_id'],
+      'entityType': message.data['entity_type'],
+      'link': message.data['link'],
+      'project': message.data['project_id'],
+    });
+    try {
+      await _plugin.show(
+        id: title.hashCode & 0x3fffffff,
+        title: title,
+        body: body,
+        notificationDetails: _details(),
+        payload: payload,
+      );
+    } catch (_) {}
+  }
+
+  void handleFcmData(Map<String, dynamic> data) {
+    final row = <String, dynamic>{
+      'type': data['type'],
+      'entityId': data['id'] ?? data['entity_id'],
+      'entityType': data['entity_type'],
+      'link': data['link'],
+      'project': data['project_id'],
+    };
+    handleTap(jsonEncode(row));
   }
 
   void _openPending() {

@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/config/api_config.dart';
+import '../../../core/config/staging_api_resolver.dart';
 import '../../../core/org/org_modules.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/form_validators.dart';
@@ -39,10 +40,19 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     final auth = context.read<AuthProvider>();
-    final ok = await auth.login(
+    var ok = await auth.login(
       email: _emailController.text,
       password: _passwordController.text,
     );
+    if (!ok && ApiConfig.isLocalStaging) {
+      await StagingApiResolver.rediscover();
+      if (mounted) {
+        ok = await auth.login(
+          email: _emailController.text,
+          password: _passwordController.text,
+        );
+      }
+    }
 
     if (!mounted) return;
 
@@ -82,14 +92,6 @@ class _LoginScreenState extends State<LoginScreen> {
               SoftAppear(
                 child: ValidationSummaryBanner(messages: [_apiError!]),
               ),
-            ],
-            if (ApiConfig.debugLabel.isNotEmpty) ...[
-              Text(
-                ApiConfig.debugLabel,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-              ),
-              const SizedBox(height: 12),
             ],
             TextFormField(
               controller: _emailController,

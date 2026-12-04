@@ -5,6 +5,57 @@ import 'structure_access.dart';
 const structureFloorLevelMin = -20;
 const structureFloorLevelMax = 300;
 
+/// Summary keys shown as KPI cards (matches web `ProjectStructurePanel`).
+const structureKpiTypes = <({String type, String label})>[
+  (type: 'building', label: 'Buildings'),
+  (type: 'floor', label: 'Floors'),
+  (type: 'unit', label: 'Units'),
+  (type: 'common_area', label: 'Common areas'),
+  (type: 'core', label: 'Cores'),
+  (type: 'external_area', label: 'External areas'),
+];
+
+/// Short tile label for a floor level: G, B1, F3 (web `floorShortLabel`).
+String structureFloorShortLabel(num? level) {
+  if (level == null) return '—';
+  if (level == 0) return 'G';
+  if (level < 0) return 'B${level.abs()}';
+  if (level == level.roundToDouble()) return 'F${level.toInt()}';
+  return 'F$level';
+}
+
+/// Level line on the detail panel (web `describeNodeLevel`).
+String describeStructureNodeLevel(Map<String, dynamic>? node) {
+  if (node == null) return '';
+  final type = node['type']?.toString() ?? '';
+  if (type == 'floor') {
+    final level = asNum(node['level_number']);
+    if (level != null) return 'Level ${formatStructureLevel(level)}';
+  }
+  if (type == 'core') {
+    final from = asNum(node['from_level']);
+    final to = asNum(node['to_level']);
+    if (from != null && to != null) {
+      return 'Levels ${formatStructureLevel(from)} → ${formatStructureLevel(to)}';
+    }
+  }
+  return '';
+}
+
+String formatStructureLevel(num value) {
+  if (value == value.roundToDouble()) return value.toInt().toString();
+  return value.toString();
+}
+
+/// Lookup one node in a nested tree by id.
+Map<String, dynamic>? findStructureNode(List<Map<String, dynamic>> roots, String? nodeId) {
+  if (nodeId == null || nodeId.isEmpty) return null;
+  for (final node in flattenStructureNodes(roots)) {
+    if (idOf(node) == nodeId) return node;
+  }
+  return null;
+}
+
 /// Building and external area are the only types with no parent.
 bool structureTypeAllowsParent(String type) =>
     type != 'building' && type != 'external_area';

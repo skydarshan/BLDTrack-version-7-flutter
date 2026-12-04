@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/network/unsupported_backend.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/widgets/sort_menu.dart';
 import '../../../core/theme/app_theme.dart';
@@ -509,6 +510,7 @@ class _DmrStatusScreenState extends State<DmrStatusScreen> {
   }
 
   Widget _statusCard(Map<String, dynamic> row) {
+    final kind = row['_dmrKind']?.toString() ?? '';
     final id = idOf(row);
     final number = _clean(row['ro_number']).isNotEmpty ? _clean(row['ro_number']) : _clean(row['dmr_no']);
     final date = formatDate(firstNonNull(row, ['date', 'createdAt', 'created_at', 'poStartDate', 'gate_entry_date', 'invoice_date']));
@@ -531,18 +533,19 @@ class _DmrStatusScreenState extends State<DmrStatusScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             StatusChip(status: row['status']?.toString(), label: _statusText(row)),
-            PopupMenuButton<String>(
-              tooltip: 'More',
-              onSelected: (value) {
-                if (value == 'delete') _deleteRow(row);
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'delete',
-                  child: Text('Delete', style: TextStyle(color: AppTheme.danger)),
-                ),
-              ],
-            ),
+            if (kind != 'imprest')
+              PopupMenuButton<String>(
+                tooltip: 'More',
+                onSelected: (value) {
+                  if (value == 'delete') _deleteRow(row);
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Delete', style: TextStyle(color: AppTheme.danger)),
+                  ),
+                ],
+              ),
           ],
         ),
         onTap: canOpen ? () => _openRow(row) : null,
@@ -569,6 +572,10 @@ class _DmrStatusScreenState extends State<DmrStatusScreen> {
     final id = idOf(row);
     final kind = row['_dmrKind']?.toString() ?? '';
     if (id == null || id.isEmpty) return;
+    if (kind == 'imprest' && !BackendCapability.imprestDmrDelete) {
+      await notifyUnsupportedBackend(context, actionLabel: 'Delete cash purchase');
+      return;
+    }
     final label = switch (kind) {
       'order' => 'DMR order',
       'entry' => 'DMR entry',
@@ -729,6 +736,9 @@ List<Widget> _dmrDetailActions(
   required String kind,
   required Future<void> Function() reload,
 }) {
+  if (kind == 'imprest' && !BackendCapability.imprestDmrUpdate) {
+    return const [];
+  }
   return [
     IconButton(
       tooltip: 'Edit',
@@ -1284,6 +1294,8 @@ class DmrCreateScreen extends StatefulWidget {
 
   bool get isEdit => recordId != null && recordId!.isNotEmpty;
 
+  bool get isUnsupportedImprestEdit => isEdit && recordKind == 'imprest' && !BackendCapability.imprestDmrUpdate;
+
   @override
   State<DmrCreateScreen> createState() => _DmrCreateScreenState();
 }
@@ -1372,7 +1384,7 @@ class _DmrCreateScreenState extends State<DmrCreateScreen> {
         }
         _gstRates = rates.toList()..sort((a, b) => (num.tryParse(a) ?? 0).compareTo(num.tryParse(b) ?? 0));
       });
-      if (widget.isEdit) await _loadRecord();
+      if (widget.isEdit && !widget.isUnsupportedImprestEdit) await _loadRecord();
     });
   }
 
@@ -1908,6 +1920,10 @@ class _DmrCreateScreenState extends State<DmrCreateScreen> {
   }
 
   Future<void> _save() async {
+    if (widget.isUnsupportedImprestEdit) {
+      await notifyUnsupportedBackend(context, actionLabel: 'Edit cash purchase');
+      return;
+    }
     if (!_validate()) {
       setState(() {});
       showPmsSnack(context, _fieldErrors.messages.first, error: true);
@@ -2322,6 +2338,22 @@ class _DmrCreateScreenState extends State<DmrCreateScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.isUnsupportedImprestEdit) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Edit DMR')),
+        body: ListView(
+          padding: AppTheme.formPadding,
+          children: [
+            const UnsupportedBackendBanner(actionLabel: 'Edit cash purchase'),
+            const SizedBox(height: 16),
+            OutlinedButton(
+              onPressed: () => context.pop(),
+              child: const Text('Go back'),
+            ),
+          ],
+        ),
+      );
+    }
     final poReady = _siteId != null && _vendorId != null && !_cashPurchase;
     return Scaffold(
       appBar: AppBar(title: Text(widget.isEdit ? 'Edit DMR' : 'Create DMR')),

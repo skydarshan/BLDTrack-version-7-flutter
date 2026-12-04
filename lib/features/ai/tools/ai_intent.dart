@@ -11,6 +11,26 @@ class AiIntent {
   /// "Users/people/team in project X": answered from the project team.
   final bool team;
 
+  /// Overview + approvals prefetch (suggestion chips like "waiting for my approval").
+  static const personalPending = 'personal_pending';
+
+  static final _personalPending = RegExp(
+    r'\b('
+    r'waiting for my approval|'
+    r'what is waiting for my approval|'
+    r'what needs my approval|'
+    r'awaiting my approval|'
+    r'needs? my approval|'
+    r'my approval|'
+    r'what is pending for me|'
+    r'pending for me|'
+    r"what(?:'s| is) pending|"
+    r'give me my overview|'
+    r'my summary|'
+    r'procurement summary'
+    r')\b',
+  );
+
   static const _areas = <(String, String)>[
     ('purchase_orders', r'\bpurchase orders?\b|\bpos?\b'),
     ('rate_comparatives', r'\brate comparatives?\b|\brcs?\b'),
@@ -68,6 +88,9 @@ class AiIntent {
   /// The data lookup to run before the model answers, or null.
   static AiIntent? detect(String text) {
     var t = text.toLowerCase().replaceAll(RegExp(r'[^\w\s-]'), ' ');
+    if (_personalPending.hasMatch(t)) {
+      return const AiIntent(area: personalPending);
+    }
     if (_generalQuestion.hasMatch(t) || !_dataWords.hasMatch(t)) return null;
 
     String? groupBy;

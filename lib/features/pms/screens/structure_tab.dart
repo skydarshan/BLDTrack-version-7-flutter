@@ -12,10 +12,15 @@ import '../utils/structure_access.dart';
 import '../utils/structure_errors.dart';
 import '../utils/structure_from_tasks.dart';
 import '../utils/structure_nodes.dart';
+import '../../org/org_session.dart';
 import '../utils/tower_generate.dart';
 import '../widgets/pms_widgets.dart';
+import '../widgets/structure_detail_panel.dart';
+import '../widgets/structure_tower_view.dart';
+import 'apply_template_structure_screen.dart';
 import 'structure_from_tasks_screen.dart';
 import 'tower_generate_screen.dart';
+import '../widgets/structure_form_widgets.dart';
 
 class StructureTab extends StatefulWidget {
   const StructureTab({super.key, required this.projectId});
@@ -34,11 +39,57 @@ class _StructureTabState extends State<StructureTab> {
   List<Map<String, dynamic>> _roots = [];
   Map<String, dynamic> _summary = const {};
   final Set<String> _openIds = {};
+  final _search = TextEditingController();
+  String _view = 'towers';
+  String _selectedId = '';
+  String? _openTowerId;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Set<String>? _visibleIds() {
+    final q = _search.text.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    final flat = flattenStructureNodes(_roots);
+    final byId = <String, Map<String, dynamic>>{};
+    for (final node in flat) {
+      final id = idOf(node);
+      if (id != null && id.isNotEmpty) byId[id] = node;
+    }
+    final keep = <String>{};
+    for (final node in flat) {
+      final label = node['label']?.toString() ?? '';
+      final hay = '$label ${node['code'] ?? ''} ${node['category'] ?? ''}'.toLowerCase();
+      if (!hay.contains(q)) continue;
+      var cur = node;
+      while (true) {
+        final id = idOf(cur);
+        if (id == null || id.isEmpty) break;
+        keep.add(id);
+        final parentId = idOf(cur['parent']);
+        if (parentId == null || parentId.isEmpty) break;
+        final parent = byId[parentId];
+        if (parent == null) break;
+        cur = parent;
+      }
+    }
+    return keep;
+  }
+
+  bool _canApplyTemplate(Permissions perms) {
+    final org = context.read<OrgSession>();
+    return org.hasModule('project_management', 'templates') &&
+        perms.can('projecttemplate', 'read') &&
+        perms.can('task', 'create');
   }
 
   Future<void> _load({bool silent = false}) async {
@@ -50,7 +101,10 @@ class _StructureTabState extends State<StructureTab> {
       });
     }
     try {
-      final data = await context.read<PmsServices>().structure.tree(widget.projectId);
+      final data = await context.read<PmsServices>().structure.tree(
+            widget.projectId,
+            flat: true,
+          );
       if (!mounted) return;
       setState(() {
         _roots = structureTreeRoots(data);
@@ -81,18 +135,51 @@ class _StructureTabState extends State<StructureTab> {
     }
   }
 
-  Future<void> _editNode({Map<String, dynamic>? existing, String? parentId}) async {
+  void _selectNode(String? id) {
+    setState(() => _selectedId = id ?? '');
+  }
+
+  void _openAdd(String type, [Map<String, dynamic>? parent]) {
+    final parentId = parent != null ? idOf(parent) : null;
+    _editNode(parentId: parentId, initialType: type);
+  }
+
+  void _expandAll() {
+    final flat = flattenStructureNodes(_roots);
+    setState(() {
+      for (final node in flat) {
+        if (structureChildNodes(node).isEmpty) continue;
+        final id = idOf(node);
+        if (id != null && id.isNotEmpty) _openIds.add(id);
+      }
+    });
+  }
+
+  void _collapseAll() => setState(_openIds.clear);
+
+  Future<void> _editNode({
+    Map<String, dynamic>? existing,
+    String? parentId,
+    String? initialType,
+  }) async {
     final perms = Permissions(context.read<AuthProvider>().user);
     final creating = existing == null;
     if (creating && !canStructureAction(perms, 'create')) return;
     if (!creating && !canStructureAction(perms, 'update')) return;
 
     final flat = flattenStructureNodes(_roots);
-    final result = await showDialog<Object?>(
+    final result = await showModalBottomSheet<Object?>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
       builder: (ctx) => _NodeDialog(
         existing: existing,
         parentId: parentId ?? idOf(existing?['parent']),
+        initialType: initialType,
+        lockType: creating &&
+            initialType != null &&
+            structureNodeTypeLabels.containsKey(initialType),
         nodes: flat,
         onSave: (payload) async {
           if (!mounted) return null;
@@ -227,113 +314,95 @@ class _StructureTabState extends State<StructureTab> {
   }
 
   Future<Object?> _previewFromTasks() async {
-    final api = context.read<PmsServices>();
     try {
-      final tasks = await api.projects.getTaskTree(widget.projectId);
-      final tree = await api.structure.tree(widget.projectId, flat: true);
-      final preview = planStructureFromTasks(
-        tasks: tasks,
-        nodes: readStructureNodeList(tree),
+      final data = await context.read<PmsServices>().structure.fromTasks(
+            widget.projectId,
+            preview: true,
+          );
+      if (fromTasksPreviewAccepted(data)) return data;
+      return readStructureError(
+        ApiException(
+          statusCode: 400,
+          message: 'Nothing was detected in the task titles',
+        ),
       );
-      if (preview == null) {
-        return readStructureError(
-          ApiException(
-            statusCode: 400,
-            message: 'Nothing was detected in the task titles',
-          ),
-        );
-      }
-      return preview;
     } on ApiException catch (e) {
       return readStructureError(e);
     }
   }
 
   Future<Object?> _commitFromTasks() async {
-    final api = context.read<PmsServices>();
     try {
-      final tasks = await api.projects.getTaskTree(widget.projectId);
-      final tree = await api.structure.tree(widget.projectId, flat: true);
-      final preview = planStructureFromTasks(
-        tasks: tasks,
-        nodes: readStructureNodeList(tree),
-      );
-      if (preview == null) {
-        return readStructureError(
-          ApiException(
-            statusCode: 400,
-            message: 'Nothing was detected in the task titles',
-          ),
-        );
-      }
-      return await commitPlannedStructureFromTasks(
-        preview: preview,
-        createNode: (body) => api.structure.createNode(widget.projectId, body),
-        linkTask: (taskId, nodeId) async {
-          await api.tasks.update(taskId, {
-            'structure_nodes': [nodeId],
-          });
-        },
-      );
+      return await context.read<PmsServices>().structure.fromTasks(
+            widget.projectId,
+            preview: false,
+          );
     } on ApiException catch (e) {
       return readStructureError(e);
     }
   }
 
   Future<Object?> _previewTower(Map<String, dynamic> payload) async {
-    final api = context.read<PmsServices>();
     try {
-      final remote = await api.structure.generateTower(widget.projectId, payload);
+      final remote = await context.read<PmsServices>().structure.generateTower(
+            widget.projectId,
+            payload,
+          );
       if (towerSpecPreview(remote)) return remote;
-    } on ApiException catch (e) {
-      final error = readStructureError(e);
-      if (error.isNoAccess || error.isNotFound || error.statusCode == 409) return error;
-    } catch (_) {}
-    try {
-      final tree = await api.structure.tree(widget.projectId, flat: true);
-      return planTowerGenerate(
-        payload,
-        existing: readStructureNodeList(tree),
-      ).preview;
+      return readStructureError(
+        ApiException(statusCode: 400, message: 'Preview did not return a plan'),
+      );
     } on ApiException catch (e) {
       return readStructureError(e);
     }
   }
 
   Future<Object?> _commitTower(Map<String, dynamic> payload) async {
-    final api = context.read<PmsServices>();
     try {
-      final remote = await api.structure.generateTower(
-        widget.projectId,
-        payload,
-        preview: false,
-      );
+      final remote = await context.read<PmsServices>().structure.generateTower(
+            widget.projectId,
+            payload,
+            preview: false,
+          );
       if (towerSpecCommit(remote)) return remote;
-    } on ApiException catch (e) {
-      final error = readStructureError(e);
-      if (error.isNoAccess || error.isNotFound || error.statusCode == 409) return error;
-    } catch (_) {}
-    try {
-      final tree = await api.structure.tree(widget.projectId, flat: true);
-      return await commitPlannedTower(
-        payload: payload,
-        existing: readStructureNodeList(tree),
-        createNode: (body) => api.structure.createNode(widget.projectId, body),
+      return readStructureError(
+        ApiException(statusCode: 400, message: 'Create did not complete'),
       );
     } on ApiException catch (e) {
       return readStructureError(e);
     }
   }
 
+  Future<void> _applyTemplate() async {
+    final result = await openStructureFlow<Object?>(
+      context,
+      ApplyTemplateStructureScreen(projectId: widget.projectId),
+    );
+    if (!mounted || result == null) return;
+    if (result is StructureApiError) {
+      if (result.isNoAccess) {
+        setState(() {
+          _noAccess = true;
+          _error = result.message;
+        });
+      } else if (result.isNotFound) {
+        showPmsSnack(context, result.notFoundMessage, error: true);
+        await _load(silent: true);
+      }
+      return;
+    }
+    if (result is Map) {
+      showPmsSnack(context, 'Template applied to selected locations.');
+      await _load(silent: true);
+    }
+  }
+
   Future<void> _fromTasks() async {
-    final result = await showDialog<Object?>(
-      context: context,
-      useSafeArea: false,
-      builder: (ctx) => Dialog.fullscreen(
-        child: StructureFromTasksScreen(
-          onPreview: _previewFromTasks,
-          onCommit: _commitFromTasks,
-        ),
+    final result = await openStructureFlow<Object?>(
+      context,
+      StructureFromTasksScreen(
+        onPreview: _previewFromTasks,
+        onCommit: _commitFromTasks,
       ),
     );
     if (!mounted || result == null) return;
@@ -360,14 +429,11 @@ class _StructureTabState extends State<StructureTab> {
   }
 
   Future<void> _generate() async {
-    final result = await showDialog<Object?>(
-      context: context,
-      useSafeArea: false,
-      builder: (ctx) => Dialog.fullscreen(
-        child: TowerGenerateScreen(
-          onPreview: _previewTower,
-          onCreate: _commitTower,
-        ),
+    final result = await openStructureFlow<Object?>(
+      context,
+      TowerGenerateScreen(
+        onPreview: _previewTower,
+        onCreate: _commitTower,
       ),
     );
     if (!mounted || result == null) return;
@@ -460,75 +526,132 @@ class _StructureTabState extends State<StructureTab> {
       );
     }
 
-    final actions = canCreate
-        ? <Widget>[
-            if (_summary.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  _summary.entries
-                      .where((entry) => (asNum(entry.value) ?? 0) > 0)
-                      .map((entry) => '${entry.value} ${entry.key}')
-                      .join(' · '),
-                ),
-              ),
+    final canApply = _canApplyTemplate(perms) && canCreate && _roots.isNotEmpty;
+    final selected = findStructureNode(_roots, _selectedId);
+    final visible = _visibleIds();
+
+    if (_roots.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+        children: [
+          _StructureHeader(canCreate: canCreate, canApply: canApply, actions: _topActions(canCreate, canApply)),
+          const SizedBox(height: 24),
+          const Icon(Icons.apartment_outlined, size: 48, color: AppTheme.muted),
+          const SizedBox(height: 12),
+          const Text(
+            'Set up this project\'s buildings and floors',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            canCreate
+                ? 'Generate a whole tower, build from task titles, or add each part by hand.'
+                : 'No structure has been set up for this project yet.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppTheme.muted),
+          ),
+          if (canCreate) ...[
+            const SizedBox(height: 20),
             Wrap(
+              alignment: WrapAlignment.center,
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
-                  onPressed: _fromTasks,
-                  child: const Text('From tasks'),
-                ),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
-                  onPressed: _generate,
-                  child: const Text('Generate tower'),
-                ),
                 FilledButton.icon(
-                  style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
-                  onPressed: () => _editNode(),
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add'),
+                  onPressed: _generate,
+                  icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
+                  label: const Text('Generate a tower'),
+                ),
+                OutlinedButton(
+                  onPressed: _fromTasks,
+                  child: const Text('Build from task titles'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _openAdd('building'),
+                  child: const Text('Add manually'),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-          ]
-        : const <Widget>[];
-
-    if (_roots.isEmpty) {
-      return Column(
-        children: [
-          if (actions.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: actions,
-              ),
-            ),
-          const Expanded(
-            child: Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'No structure has been set up for this project yet.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ),
-          ),
+          ],
         ],
       );
     }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-      children: [
-        ...actions,
-        DecoratedBox(
+    final detail = StructureDetailPanel(
+      node: selected,
+      canCreate: canCreate,
+      canUpdate: canUpdate,
+      canDelete: canDelete,
+      onAddChild: (type, parent) => _openAdd(type, parent),
+      onEdit: () => _editNode(existing: selected),
+      onDelete: () {
+        if (selected != null) _deleteNode(selected);
+      },
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stacked = constraints.maxWidth < 720;
+        final toolbar = _StructureToolbar(
+          view: _view,
+          canUpdate: canUpdate,
+          search: _search,
+          onViewChanged: (v) => setState(() => _view = v),
+          onExpandAll: _expandAll,
+          onCollapseAll: _collapseAll,
+          onSearchChanged: () => setState(() {}),
+        );
+
+        Widget treeBody;
+        if (_view == 'towers') {
+          treeBody = StructureTowerView(
+            roots: _roots,
+            openTowerId: _openTowerId,
+            selectedId: _selectedId,
+            onOpenTower: (id) => setState(() => _openTowerId = id),
+            onSelect: _selectNode,
+            onAdd: (type, parent) => _openAdd(type, parent),
+            onEdit: canUpdate ? (node) => _editNode(existing: node) : null,
+            canCreate: canCreate,
+            canUpdate: canUpdate,
+          );
+        } else if (visible != null && visible.isEmpty) {
+          treeBody = Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'Nothing matches "${_search.text.trim()}".',
+              style: const TextStyle(color: AppTheme.muted),
+            ),
+          );
+        } else {
+          treeBody = _SiblingList(
+            nodes: _roots,
+            parentId: null,
+            depth: 0,
+            openIds: visible == null ? _openIds : {..._openIds, ...visible},
+            visibleIds: visible,
+            selectedId: _selectedId,
+            canUpdate: canUpdate,
+            canDelete: canDelete,
+            canCreate: canCreate,
+            canDrag: canUpdate && !_reordering && visible == null,
+            onToggle: _toggleOpen,
+            onSelect: _selectNode,
+            onEdit: (item) => _editNode(existing: item),
+            onDelete: _deleteNode,
+            onAddChild: (item) {
+              final childTypes = structureChildTypes(item['type']?.toString());
+              _editNode(
+                parentId: idOf(item),
+                initialType: childTypes.length == 1 ? childTypes.first : null,
+              );
+            },
+            onReorder: _reorder,
+          );
+        }
+
+        final treeCard = DecoratedBox(
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.surface,
             border: Border.all(color: AppTheme.border),
@@ -536,23 +659,181 @@ class _StructureTabState extends State<StructureTab> {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(12),
-            child: _SiblingList(
-              nodes: _roots,
-              parentId: null,
-              depth: 0,
-              openIds: _openIds,
-              canUpdate: canUpdate,
-              canDelete: canDelete,
-              canCreate: canCreate,
-              canDrag: canUpdate && !_reordering,
-              onToggle: _toggleOpen,
-              onEdit: (item) => _editNode(existing: item),
-              onDelete: _deleteNode,
-              onAddChild: (item) => _editNode(parentId: idOf(item)),
-              onReorder: _reorder,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [toolbar, treeBody],
             ),
           ),
+        );
+
+        final bodyRow = stacked
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [treeCard, const SizedBox(height: 12), detail],
+              )
+            : IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(flex: 3, child: treeCard),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 2, child: detail),
+                  ],
+                ),
+              );
+
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+          children: [
+            _StructureHeader(
+              canCreate: canCreate,
+              canApply: canApply,
+              actions: _topActions(canCreate, canApply),
+            ),
+            const SizedBox(height: 12),
+            StructureKpiRow(summary: _summary),
+            const SizedBox(height: 12),
+            bodyRow,
+          ],
+        );
+      },
+    );
+  }
+
+  List<Widget> _topActions(bool canCreate, bool canApply) {
+    if (!canCreate && !canApply) return const [];
+    return [
+      if (canApply)
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
+          onPressed: _applyTemplate,
+          icon: const Icon(Icons.bolt_outlined, size: 18),
+          label: const Text('Apply template'),
         ),
+      if (canCreate) ...[
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
+          onPressed: _fromTasks,
+          icon: const Icon(Icons.checklist_outlined, size: 18),
+          label: const Text('Build from tasks'),
+        ),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
+          onPressed: _generate,
+          icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
+          label: const Text('Generate tower'),
+        ),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
+          onPressed: () => _openAdd('external_area'),
+          icon: const Icon(Icons.park_outlined, size: 18),
+          label: const Text('Add external area'),
+        ),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+          onPressed: () => _openAdd('building'),
+          icon: const Icon(Icons.add),
+          label: const Text('Add building'),
+        ),
+      ],
+    ];
+  }
+}
+
+class _StructureToolbar extends StatelessWidget {
+  const _StructureToolbar({
+    required this.view,
+    required this.canUpdate,
+    required this.search,
+    required this.onViewChanged,
+    required this.onExpandAll,
+    required this.onCollapseAll,
+    required this.onSearchChanged,
+  });
+
+  final String view;
+  final bool canUpdate;
+  final TextEditingController search;
+  final ValueChanged<String> onViewChanged;
+  final VoidCallback onExpandAll;
+  final VoidCallback onCollapseAll;
+  final VoidCallback onSearchChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              StructureViewToggle(view: view, onChanged: onViewChanged),
+              if (view == 'list') ...[
+                TextButton(onPressed: onExpandAll, child: const Text('Expand all')),
+                TextButton(onPressed: onCollapseAll, child: const Text('Collapse')),
+              ],
+            ],
+          ),
+        ),
+        if (view == 'list')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: TextField(
+              controller: search,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: 'Search by name, code or category',
+                isDense: true,
+              ),
+              onChanged: (_) => onSearchChanged(),
+            ),
+          ),
+        if (view == 'list' && canUpdate)
+          const Padding(
+            padding: EdgeInsets.only(left: 12, bottom: 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Drag a row to reorder', style: TextStyle(fontSize: 11, color: AppTheme.muted)),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _StructureHeader extends StatelessWidget {
+  const _StructureHeader({
+    required this.canCreate,
+    required this.canApply,
+    required this.actions,
+  });
+
+  final bool canCreate;
+  final bool canApply;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Project structure',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Buildings, floors, units, cores and external areas. Tasks link to these parts, and the 3D model is drawn from them.',
+          style: TextStyle(color: AppTheme.muted, fontSize: 13),
+        ),
+        if (actions.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: actions),
+        ],
       ],
     );
   }
@@ -564,7 +845,10 @@ class _SiblingList extends StatelessWidget {
     required this.parentId,
     required this.depth,
     required this.openIds,
+    this.visibleIds,
+    required this.selectedId,
     required this.onToggle,
+    required this.onSelect,
     required this.canUpdate,
     required this.canDelete,
     required this.canCreate,
@@ -579,7 +863,10 @@ class _SiblingList extends StatelessWidget {
   final String? parentId;
   final int depth;
   final Set<String> openIds;
+  final Set<String>? visibleIds;
+  final String selectedId;
   final ValueChanged<String> onToggle;
+  final ValueChanged<String> onSelect;
   final bool canUpdate;
   final bool canDelete;
   final bool canCreate;
@@ -596,6 +883,8 @@ class _SiblingList extends StatelessWidget {
     final drag = canDrag && shown.where((node) => node['type'] != 'floor').length > 1;
     Widget block(Map<String, dynamic> node, int index) {
       final id = idOf(node);
+      final filtered = visibleIds != null && (id == null || !visibleIds!.contains(id));
+      if (filtered) return const SizedBox.shrink();
       final children = structureChildNodes(node);
       final open = id != null && openIds.contains(id);
       return Column(
@@ -607,11 +896,13 @@ class _SiblingList extends StatelessWidget {
             depth: depth,
             index: index,
             expanded: open,
+            selected: id != null && id == selectedId,
             canDrag: drag && node['type'] != 'floor',
             canUpdate: canUpdate,
             canDelete: canDelete,
             canCreate: canCreate,
             onToggle: children.isNotEmpty && id != null ? () => onToggle(id) : null,
+            onSelect: id != null ? () => onSelect(id) : null,
             onEdit: () => onEdit(node),
             onDelete: () => onDelete(node),
             onAddChild: () => onAddChild(node),
@@ -622,7 +913,10 @@ class _SiblingList extends StatelessWidget {
               parentId: id,
               depth: depth + 1,
               openIds: openIds,
+              visibleIds: visibleIds,
+              selectedId: selectedId,
               onToggle: onToggle,
+              onSelect: onSelect,
               canUpdate: canUpdate,
               canDelete: canDelete,
               canCreate: canCreate,
@@ -723,7 +1017,9 @@ class _NodeTile extends StatelessWidget {
     required this.depth,
     required this.index,
     required this.expanded,
+    required this.selected,
     required this.onToggle,
+    required this.onSelect,
     required this.canDrag,
     required this.canUpdate,
     required this.canDelete,
@@ -737,7 +1033,9 @@ class _NodeTile extends StatelessWidget {
   final int depth;
   final int index;
   final bool expanded;
+  final bool selected;
   final VoidCallback? onToggle;
+  final VoidCallback? onSelect;
   final bool canDrag;
   final bool canUpdate;
   final bool canDelete;
@@ -751,13 +1049,18 @@ class _NodeTile extends StatelessWidget {
     final type = node['type']?.toString() ?? '';
     final tasks = structureTaskCount(node);
     final name = node['name']?.toString().trim() ?? '';
-    return ListTile(
+    return Material(
+      color: selected ? AppTheme.brandLight : Colors.transparent,
+      child: ListTile(
       contentPadding: EdgeInsets.only(left: 8.0 + (depth * 16), right: 4),
-      onTap: onToggle,
+      onTap: onSelect,
       title: Row(
         children: [
           if (onToggle != null)
-            Icon(expanded ? Icons.expand_more : Icons.chevron_right, size: 20),
+            InkWell(
+              onTap: onToggle,
+              child: Icon(expanded ? Icons.expand_more : Icons.chevron_right, size: 20),
+            ),
           Expanded(child: Text(name.isEmpty ? 'Node' : name)),
           if (tasks > 0)
             Container(
@@ -802,6 +1105,7 @@ class _NodeTile extends StatelessWidget {
             ),
         ],
       ),
+    ),
     );
   }
 
@@ -856,10 +1160,14 @@ class _NodeDialog extends StatefulWidget {
     required this.onSave,
     this.existing,
     this.parentId,
+    this.initialType,
+    this.lockType = false,
   });
 
   final Map<String, dynamic>? existing;
   final String? parentId;
+  final String? initialType;
+  final bool lockType;
   final List<Map<String, dynamic>> nodes;
 
   /// Null when the node was saved. A [StructureApiError] stays on screen when
@@ -877,7 +1185,6 @@ class _NodeDialogState extends State<_NodeDialog> {
   late final TextEditingController _level;
   late final TextEditingController _fromLevel;
   late final TextEditingController _toLevel;
-  late final Map<String, TextEditingController> _geometry;
   late String _type;
   String? _parentId;
   final _fields = FieldErrors();
@@ -896,13 +1203,11 @@ class _NodeDialogState extends State<_NodeDialog> {
     _level = TextEditingController(text: _levelText(existing?['level_number']));
     _fromLevel = TextEditingController(text: _levelText(existing?['from_level']));
     _toLevel = TextEditingController(text: _levelText(existing?['to_level']));
-    final geometry = existing?['geometry'] is Map ? existing!['geometry'] as Map : const {};
-    _geometry = {
-      for (final key in ['height', 'width', 'depth', 'x', 'z', 'rotation'])
-        key: TextEditingController(text: _levelText(geometry[key])),
-    };
     if (existing != null) {
       _type = existing['type']?.toString() ?? 'building';
+    } else if (widget.initialType != null &&
+        structureNodeTypeLabels.containsKey(widget.initialType)) {
+      _type = widget.initialType!;
     } else {
       _type = structureChildType(_typeOf(widget.parentId));
     }
@@ -919,9 +1224,6 @@ class _NodeDialogState extends State<_NodeDialog> {
     _level.dispose();
     _fromLevel.dispose();
     _toLevel.dispose();
-    for (final controller in _geometry.values) {
-      controller.dispose();
-    }
     super.dispose();
   }
 
@@ -973,7 +1275,6 @@ class _NodeDialogState extends State<_NodeDialog> {
             fromLevelText: _fromLevel.text,
             toLevelText: _toLevel.text,
             blockedParentIds: blocked,
-            geometryText: {for (final entry in _geometry.entries) entry.key: entry.value.text},
           )
         : structureCreateBody(
             type: _type,
@@ -985,7 +1286,6 @@ class _NodeDialogState extends State<_NodeDialog> {
             levelText: _level.text,
             fromLevelText: _fromLevel.text,
             toLevelText: _toLevel.text,
-            geometryText: {for (final entry in _geometry.entries) entry.key: entry.value.text},
           );
     if (!write.isValid) {
       setState(() {
@@ -1021,11 +1321,19 @@ class _NodeDialogState extends State<_NodeDialog> {
     });
   }
 
+  String get _typeLabel => structureNodeTypeLabels[_type] ?? 'Node';
+
+  String get _title =>
+      _editing ? 'Edit ${_typeLabel.toLowerCase()}' : 'Add ${_typeLabel.toLowerCase()}';
+
+  String get _submitLabel =>
+      _saving ? 'Saving…' : (_editing ? 'Save changes' : 'Add ${_typeLabel.toLowerCase()}');
+
   @override
   Widget build(BuildContext context) {
     final parents = _parentChoices();
     final parentValue = parents.any((node) => idOf(node) == _parentId) ? _parentId : null;
-    final typeChoices = _editing
+    final typeChoices = _editing || widget.lockType
         ? <String>[_type]
         : () {
             if (widget.parentId != null && widget.parentId!.isNotEmpty) {
@@ -1034,208 +1342,260 @@ class _NodeDialogState extends State<_NodeDialog> {
             }
             return structureNodeTypeLabels.keys.toList();
           }();
-    final typeItems = [
-      for (final type in typeChoices)
-        DropdownMenuItem(
-          value: type,
-          child: Text(structureNodeTypeLabels[type] ?? type),
-        ),
-      if (!typeChoices.contains(_type))
-        DropdownMenuItem(value: _type, child: Text(structureNodeTypeLabels[_type] ?? _type)),
-    ];
-    return AlertDialog(
-      title: Text(_editing ? 'Edit node' : 'Add node'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_banner != null || _fields.hasErrors) ...[
-              ValidationSummaryBanner(
-                messages: [
-                  ?_banner,
-                  for (final message in _fields.messages)
-                    if (message != _banner) message,
-                ],
-              ),
-            ],
-            TextField(
-              controller: _name,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: _type == 'floor' ? 'Name' : 'Name *',
-                helperText: _type == 'floor'
-                    ? 'Leave blank for Ground Floor, Floor 5, or Basement 2.'
-                    : null,
-                errorText: _fields['name'],
-              ),
-              onChanged: (_) {
-                if (_fields['name'] != null) setState(() => _fields.set('name', null));
-              },
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              key: ValueKey('type-$_type'),
-              initialValue: _type,
-              decoration: InputDecoration(
-                labelText: 'Type',
-                errorText: _fields['type'],
-              ),
-              items: typeItems,
-              onChanged: _editing || _saving
-                  ? null
-                  : (value) {
-                      if (value == null) return;
-                      setState(() {
-                        _type = value;
-                        _fields.set('type', null);
-                        if (!structureTypeAllowsParent(value) ||
-                            !_parentChoices().any((node) => idOf(node) == _parentId)) {
-                          _parentId = null;
-                        }
-                      });
-                    },
-            ),
-            if (structureTypeAllowsParent(_type)) ...[
-              const SizedBox(height: 12),
-              if (parents.isEmpty)
-                InputDecorator(
-                  decoration: InputDecoration(
-                    labelText: 'Parent *',
-                    errorText: _fields['parent'],
-                  ),
-                  child: const Text('No matching parent'),
-                )
-              else
-                DropdownButtonFormField<String?>(
-                  key: ValueKey('parent-$_type-$parentValue'),
-                  initialValue: parentValue,
-                  decoration: InputDecoration(
-                    labelText: 'Parent *',
-                    errorText: _fields['parent'],
-                  ),
-                  items: [
-                    if (parentValue == null)
-                      const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('Select'),
+    final showType = !_editing && !widget.lockType && typeChoices.length > 1;
+    final suggestions = structureCategorySuggestions[_type] ?? const <String>[];
+    final nameHint = structureNamePlaceholders[_type];
+    final viewInsets = MediaQuery.viewInsetsOf(context);
+    final simpleTopLevel =
+        !_editing && _type == 'building' && !structureTypeAllowsParent(_type);
+    final sheetHeight = _editing
+        ? 0.88
+        : simpleTopLevel
+            ? 0.52
+            : showType
+                ? 0.72
+                : 0.62;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: viewInsets.bottom),
+      child: DraggableScrollableSheet(
+        initialChildSize: sheetHeight,
+        minChildSize: 0.4,
+        maxChildSize: 0.95,
+        expand: false,
+        builder: (_, scrollController) {
+          return Material(
+            color: AppTheme.card,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 0),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(_title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                       ),
-                    for (final node in parents)
-                      DropdownMenuItem<String?>(
-                        value: idOf(node),
-                        child: Text(node['name']?.toString() ?? 'Node'),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: _saving ? null : () => Navigator.pop(context),
+                        icon: const Icon(Icons.close),
                       ),
-                  ],
-                  onChanged: _saving
-                      ? null
-                      : (value) => setState(() {
-                            _parentId = value;
-                            _fields.set('parent', null);
-                          }),
+                    ],
+                  ),
                 ),
-            ],
-            if (_type == 'floor') ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _level,
-                keyboardType: const TextInputType.numberWithOptions(signed: true),
-                decoration: InputDecoration(
-                  labelText: 'Level *',
-                  helperText: 'From −20 to 300. Unique in this building.',
-                  errorText: _fields['level_number'],
+                Expanded(
+                  child: ListView(
+                    controller: scrollController,
+                    padding: AppTheme.formPadding,
+                    children: [
+                      if (_banner != null || _fields.hasErrors) ...[
+                        ValidationSummaryBanner(
+                          messages: [
+                            ?_banner,
+                            for (final message in _fields.messages)
+                              if (message != _banner) message,
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (structureTypeAllowsParent(_type)) ...[
+                        if (parents.isEmpty)
+                          InputDecorator(
+                            decoration: InputDecoration(
+                              labelText: _editing ? 'Parent (change to move) *' : 'Parent *',
+                              errorText: _fields['parent'],
+                            ),
+                            child: const Text('No matching parent'),
+                          )
+                        else
+                          DropdownButtonFormField<String?>(
+                            key: ValueKey('parent-$_type-$parentValue'),
+                            value: parentValue,
+                            decoration: InputDecoration(
+                              labelText: _editing ? 'Parent (change to move) *' : 'Parent *',
+                              errorText: _fields['parent'],
+                            ),
+                            items: [
+                              if (parentValue == null)
+                                const DropdownMenuItem<String?>(
+                                  value: null,
+                                  child: Text('Select…'),
+                                ),
+                              for (final node in parents)
+                                DropdownMenuItem<String?>(
+                                  value: idOf(node),
+                                  child: Text(node['label']?.toString() ?? node['name']?.toString() ?? 'Node'),
+                                ),
+                            ],
+                            onChanged: _saving
+                                ? null
+                                : (value) => setState(() {
+                                      _parentId = value;
+                                      _fields.set('parent', null);
+                                    }),
+                          ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_type == 'floor') ...[
+                        TextField(
+                          controller: _level,
+                          keyboardType: const TextInputType.numberWithOptions(signed: true),
+                          decoration: InputDecoration(
+                            labelText: 'Level *',
+                            helperText: 'e.g. 0 for ground, -1 for basement',
+                            errorText: _fields['level_number'],
+                          ),
+                          onChanged: (_) {
+                            if (_fields['level_number'] != null) {
+                              setState(() => _fields.set('level_number', null));
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (showType) ...[
+                        DropdownButtonFormField<String>(
+                          key: ValueKey('type-$_type'),
+                          value: _type,
+                          decoration: InputDecoration(
+                            labelText: 'Type',
+                            errorText: _fields['type'],
+                          ),
+                          items: [
+                            for (final type in typeChoices)
+                              DropdownMenuItem(
+                                value: type,
+                                child: Text(structureNodeTypeLabels[type] ?? type),
+                              ),
+                          ],
+                          onChanged: _saving
+                              ? null
+                              : (value) {
+                                  if (value == null) return;
+                                  setState(() {
+                                    _type = value;
+                                    _fields.set('type', null);
+                                    if (!structureTypeAllowsParent(value) ||
+                                        !_parentChoices().any((node) => idOf(node) == _parentId)) {
+                                      _parentId = null;
+                                    }
+                                  });
+                                },
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      TextField(
+                        controller: _name,
+                        autofocus: true,
+                        decoration: InputDecoration(
+                          labelText: _type == 'floor' ? 'Name' : 'Name *',
+                          hintText: nameHint != null ? 'e.g. $nameHint' : null,
+                          helperText: _type == 'floor'
+                              ? 'Leave blank for Ground Floor, Floor 5, or Basement 2.'
+                              : null,
+                          errorText: _fields['name'],
+                        ),
+                        onChanged: (_) {
+                          if (_fields['name'] != null) setState(() => _fields.set('name', null));
+                        },
+                      ),
+                      if (_type == 'core') ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _fromLevel,
+                                keyboardType: const TextInputType.numberWithOptions(signed: true),
+                                decoration: InputDecoration(
+                                  labelText: 'From level *',
+                                  errorText: _fields['from_level'],
+                                ),
+                                onChanged: (_) {
+                                  if (_fields['from_level'] != null) {
+                                    setState(() => _fields.set('from_level', null));
+                                  }
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                controller: _toLevel,
+                                keyboardType: const TextInputType.numberWithOptions(signed: true),
+                                decoration: InputDecoration(
+                                  labelText: 'To level *',
+                                  errorText: _fields['to_level'],
+                                ),
+                                onChanged: (_) {
+                                  if (_fields['to_level'] != null) {
+                                    setState(() => _fields.set('to_level', null));
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _code,
+                        decoration: InputDecoration(
+                          labelText: 'Code',
+                          hintText: _type == 'unit' ? 'e.g. 503A' : 'Optional',
+                          helperText: 'Unique in the project. Used in Excel.',
+                          errorText: _fields['code'],
+                        ),
+                        onChanged: (_) {
+                          if (_fields['code'] != null) setState(() => _fields.set('code', null));
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _category,
+                        decoration: InputDecoration(
+                          labelText: 'Category',
+                          hintText: 'Optional',
+                          errorText: _fields['category'],
+                        ),
+                        onChanged: (_) {
+                          if (_fields['category'] != null) {
+                            setState(() => _fields.set('category', null));
+                          }
+                        },
+                      ),
+                      if (suggestions.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            for (final s in suggestions.take(6))
+                              ActionChip(
+                                label: Text(s, style: const TextStyle(fontSize: 12)),
+                                onPressed: _saving ? null : () => setState(() => _category.text = s),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-                onChanged: (_) {
-                  if (_fields['level_number'] != null) {
-                    setState(() => _fields.set('level_number', null));
-                  }
-                },
-              ),
-            ],
-            if (_type == 'core') ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _fromLevel,
-                keyboardType: const TextInputType.numberWithOptions(signed: true),
-                decoration: InputDecoration(
-                  labelText: 'From level *',
-                  errorText: _fields['from_level'],
+                StructureFlowFooter(
+                  hint: '',
+                  primaryLabel: _submitLabel,
+                  secondaryLabel: 'Cancel',
+                  primaryEnabled: !_saving,
+                  onSecondary: _saving ? null : () => Navigator.pop(context),
+                  onPrimary: _saving ? null : _submit,
                 ),
-                onChanged: (_) {
-                  if (_fields['from_level'] != null) {
-                    setState(() => _fields.set('from_level', null));
-                  }
-                },
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _toLevel,
-                keyboardType: const TextInputType.numberWithOptions(signed: true),
-                decoration: InputDecoration(
-                  labelText: 'To level *',
-                  errorText: _fields['to_level'],
-                ),
-                onChanged: (_) {
-                  if (_fields['to_level'] != null) {
-                    setState(() => _fields.set('to_level', null));
-                  }
-                },
-              ),
-            ],
-            const SizedBox(height: 12),
-            TextField(
-              controller: _category,
-              decoration: InputDecoration(
-                labelText: 'Category',
-                errorText: _fields['category'],
-              ),
-              onChanged: (_) {
-                if (_fields['category'] != null) setState(() => _fields.set('category', null));
-              },
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _code,
-              decoration: InputDecoration(
-                labelText: 'Code',
-                errorText: _fields['code'],
-              ),
-              onChanged: (_) {
-                if (_fields['code'] != null) setState(() => _fields.set('code', null));
-              },
-            ),
-            const SizedBox(height: 16),
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text('Geometry'),
-            ),
-            for (final key in _geometry.keys) ...[
-              const SizedBox(height: 8),
-              TextField(
-                controller: _geometry[key],
-                keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
-                decoration: InputDecoration(
-                  labelText: key,
-                  errorText: _fields['geometry.$key'],
-                ),
-                onChanged: (_) {
-                  if (_fields['geometry.$key'] != null) {
-                    setState(() => _fields.set('geometry.$key', null));
-                  }
-                },
-              ),
-            ],
-          ],
-        ),
+          );
+        },
       ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : _submit,
-          child: Text(_saving ? 'Saving…' : 'Save'),
-        ),
-      ],
     );
   }
 }

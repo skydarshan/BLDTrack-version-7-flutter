@@ -16,6 +16,9 @@ import '../../pms/utils/site_options.dart';
 import '../../pms/widgets/pickers.dart';
 import '../../pms/widgets/pms_widgets.dart';
 import '../../settings/services/settings_apis.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../org/org_session.dart';
+import '../utils/procurement_permissions.dart';
 import 'procurement_screens.dart';
 
 class RcListScreen extends StatefulWidget {
@@ -267,26 +270,6 @@ class _RcListScreenState extends State<RcListScreen> {
     }
   }
 
-  Future<void> _delete(String id, String label) async {
-    final ok = await confirmAction(
-      context,
-      title: 'Delete comparative',
-      message: 'Delete $label? This cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().rc.delete(id);
-      if (!mounted) return;
-      showPmsSnack(context, 'Comparative deleted');
-      _load();
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    } catch (e) {
-      if (mounted) showPmsSnack(context, e.toString(), error: true);
-    }
-  }
-
   String _actionLabel() {
     switch (_tab) {
       case 0:
@@ -507,16 +490,6 @@ class _RcListScreenState extends State<RcListScreen> {
                                               ),
                                             ),
                                             StatusChip(status: row['status']?.toString()),
-                                            ListDeleteMenu(
-                                              onDelete: id.isEmpty
-                                                  ? null
-                                                  : () => _delete(
-                                                        id,
-                                                        row['comparative_no']?.toString().trim().isNotEmpty == true
-                                                            ? row['comparative_no'].toString()
-                                                            : 'RR $rrNo',
-                                                      ),
-                                            ),
                                           ],
                                         ),
                                         Text(
@@ -671,6 +644,14 @@ class _RcDetailScreenState extends State<RcDetailScreen> {
   Future<void> _status(String status) async {
     final doc = _doc;
     if (doc == null) return;
+    if (!canActOnRateComparativeApproval(context, doc)) {
+      showPmsSnack(
+        context,
+        'You are not allowed to approve this rate comparative.',
+        error: true,
+      );
+      return;
+    }
     final payload = rcStatusPayload(doc, status);
     final items = payload['items'];
     final vendors = payload['vendors_total'];
@@ -839,15 +820,25 @@ class _RcDetailScreenState extends State<RcDetailScreen> {
                     const Divider(height: 32),
                     NamedItemLines(items: lineItemsOf(doc)),
                     const SizedBox(height: 16),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        FilledButton(onPressed: () => _status('approved'), child: const Text('Approve')),
-                        OutlinedButton(onPressed: () => _status('revise'), child: const Text('Revise')),
-                        OutlinedButton(onPressed: () => _status('rejected'), child: const Text('Reject')),
-                        OutlinedButton(onPressed: _analyze, child: const Text('AI analyze')),
-                      ],
-                    ),
+                    if (canActOnRateComparativeApproval(context, doc))
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          FilledButton(
+                            onPressed: () => _status('approved'),
+                            child: const Text('Approve'),
+                          ),
+                          OutlinedButton(
+                            onPressed: () => _status('revise'),
+                            child: const Text('Revise'),
+                          ),
+                          OutlinedButton(
+                            onPressed: () => _status('rejected'),
+                            child: const Text('Reject'),
+                          ),
+                        ],
+                      ),
+                    OutlinedButton(onPressed: _analyze, child: const Text('AI analyze')),
                   ],
                 ),
     );
@@ -1060,28 +1051,37 @@ class _RateApprovalsScreenState extends State<RateApprovalsScreen> {
     }
   }
 
-  Future<void> _deleteRate(Map<String, dynamic> row) async {
-    final id = idOf(row);
-    if (id == null) return;
-    final ok = await confirmAction(
-      context,
-      title: 'Delete comparative',
-      message: 'Delete ${rcHeadline(row)}? This cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().rc.delete(id);
-      if (!mounted) return;
-      showPmsSnack(context, 'Comparative deleted');
-      _load();
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
+    final user = context.watch<AuthProvider>().user;
+    final org = context.watch<OrgSession>().organization;
+    final canStep1 = canSeeProcurementApprovalStep(user, org, 'rate_approval', 1);
+    final canStep2 = canSeeProcurementApprovalStep(user, org, 'rate_approval', 2);
+    if (!canStep1 && !canStep2) {
+      return Scaffold(
+        extendBody: true,
+        appBar: const ModernAppBar(title: 'Rate approvals'),
+        body: const Center(
+          child: Padding(
+            padding: AppTheme.formPadding,
+            child: Text(
+              'Your role is not configured for rate approval queues.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
+    final effectiveStep = canStep1 && canStep2
+        ? _step
+        : (canStep1 ? 1 : 2);
+    if (effectiveStep != _step) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _step = effectiveStep);
+        _load();
+      });
+    }
     final visible = _items.where(_matches).toList();
     return Scaffold(
       extendBody: true,
@@ -1096,25 +1096,26 @@ class _RateApprovalsScreenState extends State<RateApprovalsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                EntranceItem(
-                  index: 0,
-                  child: Padding(
-                    padding: AppTheme.filterPadding,
-                    child: PressScale(
-                      child: SegmentedButton<int>(
-                        segments: const [
-                          ButtonSegment(value: 1, label: Text('Step 1')),
-                          ButtonSegment(value: 2, label: Text('Step 2')),
-                        ],
-                        selected: {_step},
-                        onSelectionChanged: (s) {
-                          setState(() => _step = s.first);
-                          _load();
-                        },
+                if (canStep1 && canStep2)
+                  EntranceItem(
+                    index: 0,
+                    child: Padding(
+                      padding: AppTheme.filterPadding,
+                      child: PressScale(
+                        child: SegmentedButton<int>(
+                          segments: const [
+                            ButtonSegment(value: 1, label: Text('Step 1')),
+                            ButtonSegment(value: 2, label: Text('Step 2')),
+                          ],
+                          selected: {effectiveStep},
+                          onSelectionChanged: (s) {
+                            setState(() => _step = s.first);
+                            _load();
+                          },
+                        ),
                       ),
                     ),
                   ),
-                ),
                 EntranceItem(
                   index: 1,
                   child: Padding(
@@ -1166,9 +1167,6 @@ class _RateApprovalsScreenState extends State<RateApprovalsScreen> {
                               child: ListTile(
                                 title: Text(rcHeadline(row)),
                                 subtitle: Text(rcSubtitle(row)),
-                                trailing: ListDeleteMenu(
-                                  onDelete: () => _deleteRate(row),
-                                ),
                                 onTap: () => context.push(
                                   '/procurement/rc/${idOf(row)}',
                                 ),
@@ -1566,25 +1564,7 @@ class _PoListScreenState extends State<PoListScreen> {
                                             ].join(' · ');
                                             return text.isEmpty ? 'Purchase order' : text;
                                           }()),
-                                          trailing: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              StatusChip(status: status),
-                                              PopupMenuButton<String>(
-                                                tooltip: 'More',
-                                                onSelected: (value) {
-                                                  if (id == null) return;
-                                                  if (value == 'delete') _deletePo(row);
-                                                },
-                                                itemBuilder: (_) => const [
-                                                  PopupMenuItem(
-                                                    value: 'delete',
-                                                    child: Text('Delete', style: TextStyle(color: AppTheme.danger)),
-                                                  ),
-                                                ],
-                                              ),
-                                            ],
-                                          ),
+                                          trailing: StatusChip(status: status),
                                           onTap: id == null
                                               ? null
                                               : () async {
@@ -1604,29 +1584,17 @@ class _PoListScreenState extends State<PoListScreen> {
       ),
     );
   }
+}
 
-  Future<void> _deletePo(Map<String, dynamic> row) async {
-    final id = idOf(row);
-    if (id == null) return;
-    final number = row['po_number']?.toString().trim().isNotEmpty == true
-        ? row['po_number'].toString()
-        : row['ro_number']?.toString() ?? 'this purchase order';
-    final ok = await confirmAction(
-      context,
-      title: 'Delete purchase order?',
-      message: '$number cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().po.delete(id);
-      if (!mounted) return;
-      showPmsSnack(context, 'Purchase order deleted');
-      _load();
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
-  }
+String _normalizePoStatus(dynamic raw) => raw?.toString().trim().toLowerCase() ?? '';
+
+/// PO can be submitted for order approval (web: Generate Order).
+bool _poCanSendForApproval(String status, {required bool reviseScreen}) {
+  if (reviseScreen) return false;
+  const sendable = {'pending', 'revised', 'revise'};
+  final s = _normalizePoStatus(status);
+  if (s.isEmpty) return true;
+  return sendable.contains(s);
 }
 
 class PoDetailScreen extends StatefulWidget {
@@ -1670,6 +1638,10 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
   }
 
   Future<void> _approve() async {
+    if (!canPoRoApprove(context, _normalizePoStatus(_doc?['status']?.toString() ?? ''))) {
+      showPmsSnack(context, 'You do not have RO approval permission.', error: true);
+      return;
+    }
     try {
       await context.read<AppServices>().po.approval(widget.id, {'status': 'approved'});
       showPmsSnack(context, 'Approved');
@@ -1680,6 +1652,10 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
   }
 
   Future<void> _reject() async {
+    if (!canPoRoReject(context, _doc)) {
+      showPmsSnack(context, 'You cannot reject this purchase order.', error: true);
+      return;
+    }
     try {
       await context.read<AppServices>().po.reject(widget.id);
       showPmsSnack(context, 'Rejected');
@@ -1753,13 +1729,23 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
     final doc = _doc;
     final status = doc?['status']?.toString() ?? '';
     final number = _poNumber(doc);
-    final canApprove = status == 'approval_pending';
-    final canReject = doc?['_rejectPO'] == true && status != 'rejected';
-    final canRevise = doc?['_canRevise'] != false && status.isNotEmpty && status != 'rejected';
+    final normStatus = _normalizePoStatus(status);
+    final canApprove = canPoRoApprove(context, normStatus);
+    final canReject = canPoRoReject(context, doc);
+    final canRevise = doc?['_canRevise'] != false && normStatus.isNotEmpty && normStatus != 'rejected';
+    final canSendForApproval = _poCanSendForApproval(status, reviseScreen: false);
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Purchase order'),
+      appBar: ModernAppBar(
+        title: 'Purchase order',
         actions: [
+          if (canSendForApproval)
+            TextButton(
+              onPressed: () async {
+                final updated = await context.push<bool>('/procurement/po/${widget.id}/edit');
+                if (updated == true && mounted) _load();
+              },
+              child: const Text('Send for approval'),
+            ),
           IconButton(
             tooltip: 'Edit',
             onPressed: () async {
@@ -1800,6 +1786,17 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
+                        if (canSendForApproval)
+                          FilledButton.icon(
+                            onPressed: () async {
+                              final updated = await context.push<bool>(
+                                '/procurement/po/${widget.id}/edit',
+                              );
+                              if (updated == true && mounted) _load();
+                            },
+                            icon: const Icon(Icons.send_outlined),
+                            label: const Text('Send for approval'),
+                          ),
                         if (canApprove)
                           FilledButton(onPressed: _approve, child: const Text('Approve')),
                         if (canRevise)
@@ -1956,6 +1953,11 @@ class _PoFormScreenState extends State<PoFormScreen> {
   final List<_PoLineEdit> _lines = [];
   final List<_PoVendorEdit> _vendors = [];
 
+  bool get _canSendForApproval => _poCanSendForApproval(_status, reviseScreen: widget.revise);
+
+  bool get _sendFormReady =>
+      _poNumber.text.trim().isNotEmpty && _billingId != null && _start != null && _due != null;
+
   @override
   void initState() {
     super.initState();
@@ -2012,7 +2014,7 @@ class _PoFormScreenState extends State<PoFormScreen> {
       }
       setState(() {
         _doc = doc;
-        _status = doc['status']?.toString() ?? '';
+        _status = _normalizePoStatus(doc['status']);
         _canRevise = doc['_canRevise'] != false && _status != 'rejected';
         _poNumber.text = doc['po_number']?.toString() ?? '';
         _terms.text = doc['terms_condition']?.toString() ?? '';
@@ -2051,6 +2053,20 @@ class _PoFormScreenState extends State<PoFormScreen> {
   }
 
   Future<void> _save({bool sendForApproval = false}) async {
+    if (sendForApproval) {
+      if (_poNumber.text.trim().isEmpty) {
+        showPmsSnack(context, 'PO number is required before sending for approval', error: true);
+        return;
+      }
+      if (_billingId == null) {
+        showPmsSnack(context, 'Select billing company', error: true);
+        return;
+      }
+      if (_start == null || _due == null) {
+        showPmsSnack(context, 'Start and due dates are required', error: true);
+        return;
+      }
+    }
     setState(() => _saving = true);
     try {
       final api = context.read<AppServices>().po;
@@ -2063,7 +2079,8 @@ class _PoFormScreenState extends State<PoFormScreen> {
         'revision_remarks': _revisionRemarks.text.trim(),
         if (sendForApproval) 'status': 'approval_pending',
       });
-      if (!sendForApproval && _canRevise) {
+      // Revise API marks PO as `revised`; only run on the dedicated revise screen, not on header save.
+      if (!sendForApproval && widget.revise && _canRevise) {
         final vendors = _vendors.map((row) => row.toPayload()).whereType<Map<String, dynamic>>().toList();
         await api.revise(widget.id, {
           if (_start != null) 'poStartDate': _start!.toIso8601String(),
@@ -2094,8 +2111,8 @@ class _PoFormScreenState extends State<PoFormScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.revise ? 'Revise purchase order' : 'Edit purchase order'),
+      appBar: ModernAppBar(
+        title: widget.revise ? 'Revise purchase order' : 'Edit purchase order',
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -2113,6 +2130,7 @@ class _PoFormScreenState extends State<PoFormScreen> {
                     const SizedBox(height: 8),
                     TextField(
                       controller: _poNumber,
+                      onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(labelText: 'PO number'),
                     ),
                     const SizedBox(height: 12),
@@ -2277,12 +2295,23 @@ class _PoFormScreenState extends State<PoFormScreen> {
                       onPressed: _saving ? null : () => _save(),
                       child: Text(_saving ? 'Saving…' : 'Update purchase order'),
                     ),
-                    if (!widget.revise && _status == 'pending') ...[
+                    if (_canSendForApproval) ...[
                       const SizedBox(height: 8),
-                      OutlinedButton(
-                        onPressed: _saving ? null : () => _save(sendForApproval: true),
-                        child: const Text('Send for approval'),
+                      OutlinedButton.icon(
+                        onPressed: (_saving || !_sendFormReady)
+                            ? null
+                            : () => _save(sendForApproval: true),
+                        icon: const Icon(Icons.send_outlined),
+                        label: Text(_saving ? 'Sending…' : 'Send for approval'),
                       ),
+                      if (!_sendFormReady)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 6),
+                          child: Text(
+                            'PO number, billing company, start date, and due date required.',
+                            style: TextStyle(color: AppTheme.muted, fontSize: 12),
+                          ),
+                        ),
                     ],
                   ],
                 ),

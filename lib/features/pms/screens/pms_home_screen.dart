@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,15 +7,19 @@ import 'package:provider/provider.dart';
 
 import '../../../core/network/api_exception.dart';
 import '../../../core/network/api_helpers.dart';
+import '../../../core/org/org_modules.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/modern_widgets.dart';
 import '../../../core/widgets/motion.dart';
 import '../../app/app_shell.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../../org/org_session.dart';
+import '../approvals_inbox_badge.dart';
 import '../services/pms_services.dart';
 import '../utils/approvals_inbox_utils.dart';
 import '../utils/dpr_format.dart';
 import '../utils/labour_attendance_utils.dart';
+import '../utils/mobile_tab_access.dart';
 import '../utils/site_options.dart';
 import '../widgets/pickers.dart';
 import '../widgets/pms_widgets.dart';
@@ -35,6 +40,9 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
   String _siteLabel = 'All sites';
   Map<String, dynamic>? _overview;
   List<OptionItem> _siteOptions = const [];
+  Map<String, dynamic>? _attendanceToday;
+  int _actionsRequiredCount = 0;
+  String? _actionsRequiredHint;
   int _motion = 0;
 
   @override
@@ -61,12 +69,69 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
       _error = null;
     });
     try {
-      final overview = await context.read<PmsServices>().dashboard.pmsOverview(
-        siteId: _siteId,
-      );
+      final pms = context.read<PmsServices>();
+      final overview = await pms.dashboard.pmsOverview(siteId: _siteId);
+      Map<String, dynamic>? attendanceToday;
+      final orgSession = context.read<OrgSession>();
+      if (_siteId != null &&
+          _siteId!.isNotEmpty &&
+          orgHasModule(
+            orgSession.organization,
+            'project_management',
+            'attendance',
+          ) &&
+          canLabourAttendance(context, 'read')) {
+        try {
+          attendanceToday = await pms.labour.forDate(
+            siteId: _siteId!,
+            date: apiDay(DateTime.now()),
+          );
+        } catch (_) {}
+      }
+      if (!mounted) return;
+
+      final user = context.read<AuthProvider>().user;
+      final org = orgSession.organization;
+      final myWork = overview['my_work'];
+      final readyRaw = (myWork is Map && myWork['ready_for_completion'] is num)
+          ? (myWork['ready_for_completion'] as num).toInt()
+          : int.tryParse('${myWork is Map ? myWork['ready_for_completion'] : 0}') ??
+              0;
+      final pendingRaw = (myWork is Map && myWork['pending_approvals'] is num)
+          ? (myWork['pending_approvals'] as num).toInt()
+          : int.tryParse('${myWork is Map ? myWork['pending_approvals'] : 0}') ??
+              0;
+
+      var actionsCount = 0;
+      String? actionsHint;
+      if (showPmsActionsTab(context)) {
+        final types = approvalsInboxTypesForContext(context);
+        if (types.isNotEmpty) {
+          actionsCount = await pms.approvals.inboxCount(
+            types: types.join(','),
+            siteId: _siteId,
+          );
+        }
+        actionsHint =
+            actionsCount > 0 ? 'Pending in actions inbox' : null;
+        unawaited(context.read<ApprovalsInboxBadge>().refresh());
+      } else {
+        final readyPart =
+            userCanAccessTaskReadyCompletions(org, user) ? readyRaw : 0;
+        final pendingPart =
+            userCanAccessTaskFinalApprovals(org, user) ? pendingRaw : 0;
+        actionsCount = readyPart + pendingPart;
+        if (readyPart > 0 || pendingPart > 0) {
+          actionsHint = '$readyPart ready · $pendingPart final';
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         _overview = overview;
+        _attendanceToday = attendanceToday;
+        _actionsRequiredCount = actionsCount;
+        _actionsRequiredHint = actionsHint;
         _loading = false;
         _motion += 1;
       });
@@ -112,6 +177,14 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
         .toString();
   }
 
+  String _attendanceCardTitle(Map<String, dynamic> data) {
+    final exists = data['exists'] == true;
+    final status =
+        data['status']?.toString() ?? (exists ? 'draft' : 'not_started');
+  if (status == 'not_started') return 'Today\'s attendance — Not started';
+    return 'Today\'s attendance — ${attendanceStatusLabel(status)}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final overview = _overview;
@@ -131,6 +204,8 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
     final pending = (myWork?['pending_approvals'] is num)
         ? (myWork!['pending_approvals'] as num).toInt()
         : int.tryParse('${myWork?['pending_approvals'] ?? 0}') ?? 0;
+    final actionsRequired = _actionsRequiredCount;
+    final actionsHint = _actionsRequiredHint;
     final overdue = (myWork?['overdue'] is num)
         ? (myWork!['overdue'] as num).toInt()
         : int.tryParse('${myWork?['overdue'] ?? 0}') ?? 0;
@@ -149,6 +224,10 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
     final completedProjects = projectCounts['completed'] ?? 0;
 
     final avg = projects?['avg_progress'];
+    final unifiedInbox = showPmsActionsTab(context);
+    final approvalsRoute =
+        unifiedInbox ? '/pms/actions' : '/pms/approvals';
+    final progressHub = showPmsProgressTab(context);
 
     return Scaffold(
       extendBody: true,
@@ -251,8 +330,8 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
                               child: _VerificationBanner(
                                 ready: ready,
                                 pending: pending,
-                                onReady: () => context.go('/pms/approvals'),
-                                onPending: () => context.go('/pms/approvals'),
+                                onReady: () => context.go(approvalsRoute),
+                                onPending: () => context.go(approvalsRoute),
                               ),
                             ),
                             const SizedBox(height: 8),
@@ -364,20 +443,20 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
                                                 expand: true,
                                                 badgeSize: 44,
                                                 glyphSize: 24,
-                                                label: 'Approvals',
-                                                value: '${ready + pending}',
-                                                hint: pending > 0 || ready > 0
-                                                    ? '$ready ready · $pending final'
-                                                    : null,
-                                                icon: Icons.verified_rounded,
-                                                color: (ready + pending) > 0
+                                                label: unifiedInbox
+                                                    ? 'Actions required'
+                                                    : 'Approvals',
+                                                value: '$actionsRequired',
+                                                hint: actionsHint,
+                                                icon: unifiedInbox
+                                                    ? Icons.move_to_inbox_rounded
+                                                    : Icons.verified_rounded,
+                                                color: actionsRequired > 0
                                                     ? AppTheme.accent
                                                     : AppTheme.muted,
-                                                highlight:
-                                                    (ready + pending) > 0,
-                                                onTap: () => context.go(
-                                                  '/pms/approvals',
-                                                ),
+                                                highlight: actionsRequired > 0,
+                                                onTap: () =>
+                                                    context.go(approvalsRoute),
                                               ),
                                             ),
                                           ),
@@ -397,6 +476,9 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
                                 percent: avg,
                                 overdue: taskOverdue,
                                 completed: completedProjects,
+                                onOpenHub: progressHub
+                                    ? () => context.go('/pms/progress')
+                                    : null,
                               ),
                             ),
                           ],
@@ -426,6 +508,37 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
                               emptyMessage: 'No task data yet',
                             ),
                           ),
+                          if (_siteId != null &&
+                              _siteId!.isNotEmpty &&
+                              _attendanceToday != null &&
+                              orgHasModule(
+                                context.watch<OrgSession>().organization,
+                                'project_management',
+                                'attendance',
+                              ) &&
+                              canLabourAttendance(context, 'read')) ...[
+                            const SizedBox(height: AppTheme.sectionGap),
+                            EntranceItem(
+                              index: 5,
+                              child: PressScale(
+                                child: ModernListCard(
+                                  title: _attendanceCardTitle(_attendanceToday!),
+                                  subtitle: 'Site attendance · today',
+                                  icon: Icons.how_to_reg_rounded,
+                                  color: AppTheme.brand,
+                                  onTap: () {
+                                    final att = _attendanceToday!['attendance'];
+                                    final id = att is Map ? idOf(att) : idOf(_attendanceToday);
+                                    if (id != null && id.isNotEmpty) {
+                                      context.push('/pms/attendance/$id');
+                                    } else {
+                                      context.push('/pms/attendance');
+                                    }
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
                           if (context.watch<OrgSession>().canUseSubmodule('project_management', 'dpr') &&
                               canDpr(context, 'read')) ...[
                             const SizedBox(height: AppTheme.sectionGap),
@@ -438,65 +551,6 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
                                   icon: Icons.calendar_month_rounded,
                                   color: AppTheme.accent,
                                   onTap: () => context.go('/pms/dpr'),
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (approvalsInboxTypesForContext(context).isNotEmpty) ...[
-                            EntranceItem(
-                              index: 6,
-                              child: PressScale(
-                                child: ModernListCard(
-                                  title: 'Actions required',
-                                  subtitle: 'Cross-module approval inbox',
-                                  icon: Icons.inbox_rounded,
-                                  color: AppTheme.accent,
-                                  onTap: () => context.go('/pms/actions'),
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (context.watch<OrgSession>().canUseSubmodule('project_management', 'attendance') &&
-                              (canLabourAttendance(context, 'read') || canLabourAttendance(context, 'create'))) ...[
-                            EntranceItem(
-                              index: 6,
-                              child: PressScale(
-                                child: ModernListCard(
-                                  title: 'Site attendance',
-                                  subtitle: 'Daily labour sheets per site',
-                                  icon: Icons.groups_rounded,
-                                  color: AppTheme.info,
-                                  onTap: () => context.go('/pms/attendance'),
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (context.watch<OrgSession>().canUseSubmodule('project_management', 'documents') &&
-                              canDocument(context, 'read')) ...[
-                            EntranceItem(
-                              index: 6,
-                              child: PressScale(
-                                child: ModernListCard(
-                                  title: 'Documents',
-                                  subtitle: 'Folders, revisions and status',
-                                  icon: Icons.folder_rounded,
-                                  color: AppTheme.brand,
-                                  onTap: () => context.go('/pms/documents'),
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (context.watch<OrgSession>().canUseSubmodule('project_management', 'quality') &&
-                              (canSnag(context, 'read') || canQualityChecklist(context, 'read'))) ...[
-                            EntranceItem(
-                              index: 6,
-                              child: PressScale(
-                                child: ModernListCard(
-                                  title: 'Quality',
-                                  subtitle: 'Snags, inspections and checklists',
-                                  icon: Icons.verified_user_rounded,
-                                  color: AppTheme.success,
-                                  onTap: () => context.go('/pms/quality'),
                                 ),
                               ),
                             ),
@@ -688,11 +742,13 @@ class _ProgressStrip extends StatelessWidget {
     required this.percent,
     required this.overdue,
     required this.completed,
+    this.onOpenHub,
   });
 
   final dynamic percent;
   final int overdue;
   final int completed;
+  final VoidCallback? onOpenHub;
 
   @override
   Widget build(BuildContext context) {
@@ -708,21 +764,13 @@ class _ProgressStrip extends StatelessWidget {
         ? AppTheme.warning
         : AppTheme.danger;
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.border),
-        boxShadow: AppTheme.cardShadow,
-      ),
-      child: Column(
+    final body = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Text(
-                'Overall progress',
+                onOpenHub != null ? 'Overall progress · hub' : 'Overall progress',
                 style: AppTheme.titleSmall.copyWith(fontSize: 13),
               ),
               const Spacer(),
@@ -730,6 +778,10 @@ class _ProgressStrip extends StatelessWidget {
                 '${v.round()}%',
                 style: AppTheme.titleSmall.copyWith(color: color, fontSize: 13),
               ),
+              if (onOpenHub != null) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right_rounded, size: 18, color: color),
+              ],
             ],
           ),
           const SizedBox(height: 8),
@@ -760,8 +812,25 @@ class _ProgressStrip extends StatelessWidget {
             ],
           ),
         ],
+      );
+
+  return Material(
+    color: Colors.transparent,
+    child: InkWell(
+      onTap: onOpenHub,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppTheme.border),
+          boxShadow: AppTheme.cardShadow,
+        ),
+        child: body,
       ),
-    );
+    ),
+  );
   }
 }
 

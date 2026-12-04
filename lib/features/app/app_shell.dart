@@ -2,25 +2,28 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/config/mobile_feature_flags.dart';
 import '../../core/network/api_helpers.dart';
 import '../../core/org/org_modules.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/modern_widgets.dart';
 import '../../core/widgets/motion.dart';
-import '../ai/widgets/ai_brand_mark.dart';
 import '../auth/providers/auth_provider.dart';
 import '../org/org_session.dart';
 import '../platform/services/push_notification_service.dart';
-import '../pms/utils/approvals_inbox_utils.dart';
+import '../pms/approvals_inbox_badge.dart';
 import '../pms/utils/dpr_format.dart';
 import '../pms/utils/labour_attendance_utils.dart';
+import '../pms/utils/mobile_tab_access.dart';
+import '../settings/utils/permissions.dart';
+import '../ai/widgets/ai_assistant_fab_slot.dart';
 
 class AppShell extends StatelessWidget {
   const AppShell({super.key, required this.child});
 
   final Widget child;
 
-  List<_Tab> _tabs(OrgSession org) {
+  List<_Tab> _tabs(BuildContext context, OrgSession org) {
     switch (org.workspace) {
       case 'inventory':
         return const [
@@ -31,13 +34,19 @@ class AppShell extends StatelessWidget {
           _Tab('More', Icons.grid_view_rounded, Icons.apps_outlined, '/more', 4),
         ];
       case 'project_management':
-        return const [
-          _Tab('Home', Icons.dashboard_rounded, Icons.dashboard_outlined, '/pms', 0),
-          _Tab('Projects', Icons.folder_special_rounded, Icons.folder_outlined, '/pms/projects', 1),
-          _Tab('Tasks', Icons.task_alt_rounded, Icons.checklist_outlined, '/pms/tasks', 2),
-          _Tab('Approvals', Icons.verified_rounded, Icons.fact_check_outlined, '/pms/approvals', 3),
-          _Tab('More', Icons.grid_view_rounded, Icons.apps_outlined, '/more', 4),
+        final tabs = <_Tab>[
+          const _Tab('Home', Icons.home_rounded, Icons.home_outlined, '/pms/home', 0),
+          if (showPmsProjectsTab(context))
+            const _Tab('Projects', Icons.folder_special_rounded, Icons.folder_outlined, '/pms/projects', 1),
+          if (showPmsTasksTab(context))
+            const _Tab('Tasks', Icons.task_alt_rounded, Icons.task_alt_outlined, '/pms/tasks', 2),
+          if (showPmsApprovalsTab(context))
+            const _Tab('Approvals', Icons.fact_check_rounded, Icons.fact_check_outlined, '/pms/approvals', 3),
+          const _Tab('More', Icons.apps_rounded, Icons.apps_outlined, '/more', 4),
         ];
+        return tabs.isEmpty
+            ? const [_Tab('More', Icons.apps_rounded, Icons.apps_outlined, '/more', 4)]
+            : tabs;
       default:
         return const [
           _Tab('Home', Icons.home_rounded, Icons.home_outlined, '/home', 0),
@@ -50,7 +59,10 @@ class AppShell extends StatelessWidget {
   }
 
   int _index(String path, List<_Tab> tabs) {
-    if (path.startsWith('/pms/settings') ||
+    if (path.startsWith('/pms/attendance') ||
+        path.startsWith('/pms/actions') ||
+        path.startsWith('/pms/progress') ||
+        path.startsWith('/pms/settings') ||
         path.startsWith('/pms/templates') ||
         path.startsWith('/procurement/rc') ||
         path.startsWith('/procurement/rate-approvals') ||
@@ -66,9 +78,6 @@ class AppShell extends StatelessWidget {
         return i;
       }
     }
-    if (path.startsWith('/pms') && tabs.any((t) => t.path == '/pms')) {
-      return 0;
-    }
     return 0;
   }
 
@@ -76,8 +85,9 @@ class AppShell extends StatelessWidget {
   Widget build(BuildContext context) {
     final org = context.watch<OrgSession>();
     final unread = context.watch<PushNotificationService>().unreadCount;
+    final taskApprovalsBadge = context.watch<ApprovalsInboxBadge>().taskTabCount;
     final location = GoRouterState.of(context).uri.path;
-    final tabs = _tabs(org);
+    final tabs = _tabs(context, org);
     final index = _index(location, tabs).clamp(0, tabs.length - 1);
 
     if (location == '/home' &&
@@ -98,25 +108,17 @@ class AppShell extends StatelessWidget {
     // Must match ModernBottomNav: 68 bar + 12 pad + system gesture inset.
     final navClearance =
         80 + MediaQuery.paddingOf(context).bottom;
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return Scaffold(
       extendBody: true,
       body: Stack(
+        clipBehavior: Clip.none,
         children: [
-          Positioned.fill(
-            child: Padding(
-              padding: EdgeInsets.only(bottom: navClearance),
-              child: child,
-            ),
+          Padding(
+            padding: EdgeInsets.only(bottom: navClearance),
+            child: child,
           ),
-          if (!keyboardOpen)
-            Positioned(
-              right: 16,
-              // Sits above the 56px "+" button many screens place at endFloat.
-              bottom: navClearance + 84,
-              child: AiAssistantFab(onPressed: () => context.push('/ai')),
-            ),
+          AiAssistantFabSlot(bottomInset: navClearance + 8),
         ],
       ),
       bottomNavigationBar: ModernBottomNav(
@@ -133,7 +135,11 @@ class AppShell extends StatelessWidget {
               icon: tab.iconOutlined,
               selectedIcon: tab.iconFilled,
               color: AppTheme.colorAt(tab.colorIndex),
-              badgeCount: tab.path == '/more' ? unread : 0,
+              badgeCount: switch (tab.path) {
+                '/more' => unread,
+                '/pms/approvals' => taskApprovalsBadge,
+                _ => 0,
+              },
             ),
         ],
       ),
@@ -354,7 +360,57 @@ class _ProfileSheetState extends State<_ProfileSheet> {
                             : const SizedBox(width: double.infinity),
                       ),
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                        padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                        child: Material(
+                          color: AppTheme.info.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(16),
+                          child: InkWell(
+                            onTap: () {
+                              Navigator.pop(context);
+                              context.push('/profile');
+                            },
+                            borderRadius: BorderRadius.circular(16),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              child: Row(
+                                children: [
+                                  _ProfileIconBadge(
+                                    icon: Icons.person_rounded,
+                                    color: AppTheme.brand,
+                                  ),
+                                  SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Full profile',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          'Password, notifications, organisation',
+                                          style: TextStyle(
+                                            color: AppTheme.muted,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(Icons.chevron_right_rounded, color: AppTheme.muted),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
                         child: Material(
                           color: const Color(0xFFFFF1F2),
                           borderRadius: BorderRadius.circular(16),
@@ -599,6 +655,34 @@ class MoreHubScreen extends StatelessWidget {
   const MoreHubScreen({super.key});
 
   static const _tiles = [
+    _MoreTile('Ask BldTrack', Icons.auto_awesome_rounded, '/ai', 2, null, null),
+    _MoreTile(
+      'Actions required',
+      Icons.move_to_inbox_rounded,
+      '/pms/actions',
+      15,
+      null,
+      null,
+      gateActionsInbox: true,
+    ),
+    _MoreTile(
+      'Progress model',
+      Icons.insights_rounded,
+      '/pms/progress',
+      16,
+      null,
+      null,
+      gateProgressHub: true,
+    ),
+    _MoreTile(
+      'Labour trades',
+      Icons.groups_rounded,
+      '/pms/settings/labour-trades',
+      14,
+      'project_management',
+      'projects',
+      gateLabourTrades: true,
+    ),
     _MoreTile('Requisitions', Icons.request_quote_rounded, '/procurement/rr', 1, 'procurement', 'requisition'),
     _MoreTile('RR Approvals', Icons.verified_rounded, '/procurement/approvals', 2, 'procurement', 'requisition'),
     _MoreTile('Rate Comparatives', Icons.analytics_rounded, '/procurement/rc', 3, 'procurement', 'rate_comparison'),
@@ -617,11 +701,10 @@ class MoreHubScreen extends StatelessWidget {
     _MoreTile('Task Approvals', Icons.verified_rounded, '/pms/approvals', 4, 'project_management', 'task_progress'),
     _MoreTile('Daily Reports', Icons.calendar_month_rounded, '/pms/dpr', 5, 'project_management', 'dpr'),
     _MoreTile('DPR Approvals', Icons.fact_check_rounded, '/pms/dpr/approvals', 6, 'project_management', 'dpr'),
-    _MoreTile('Actions required', Icons.inbox_rounded, '/pms/actions', 8, null, null),
-    _MoreTile('Site attendance', Icons.groups_rounded, '/pms/attendance', 9, 'project_management', 'attendance'),
-    _MoreTile('Attendance approvals', Icons.how_to_reg_rounded, '/pms/attendance/approvals', 10, 'project_management', 'attendance'),
-    _MoreTile('Documents', Icons.folder_rounded, '/pms/documents', 11, 'project_management', 'documents'),
-    _MoreTile('Quality', Icons.verified_user_rounded, '/pms/quality', 12, 'project_management', 'quality'),
+    _MoreTile('Site attendance', Icons.how_to_reg_rounded, '/pms/attendance', 10, 'project_management', 'attendance', gateAttendance: true),
+    _MoreTile('Attendance approvals', Icons.rule_rounded, '/pms/attendance/approvals', 11, 'project_management', 'attendance', gateAttendanceApprovals: true),
+    _MoreTile('Documents', Icons.folder_open_rounded, '/pms/documents', 8, 'project_management', 'documents', gateDocuments: true),
+    _MoreTile('Quality', Icons.fact_check_outlined, '/pms/quality', 9, 'project_management', 'quality', gateQuality: true),
     _MoreTile('Notifications', Icons.notifications_active_rounded, '/notifications', 5, null, null),
     _MoreTile('Plans & Payments', Icons.credit_card_rounded, '/billing', 6, null, null),
     _MoreTile('Settings & Masters', Icons.settings_suggest_rounded, '/pms/settings', 7, null, null),
@@ -630,20 +713,36 @@ class MoreHubScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final org = context.watch<OrgSession>();
+    final perms = Permissions(context.read<AuthProvider>().user);
     final visible = _tiles.where((t) {
+      if (t.gateActionsInbox) {
+        if (!org.canAccessWorkspace('project_management')) return false;
+        return showPmsActionsTab(context);
+      }
+      if (t.gateProgressHub) {
+        if (!org.canAccessWorkspace('project_management')) return false;
+        return showPmsProgressTab(context);
+      }
       if (t.module == null) return true;
       if (!org.canUseSubmodule(t.module!, t.submodule!)) return false;
       if (t.path == '/pms/dpr') return canDpr(context, 'read');
       if (t.path == '/pms/dpr/approvals') return canAccessDprApprovals(context);
-      if (t.path == '/pms/attendance') {
-        return canLabourAttendance(context, 'read') || canLabourAttendance(context, 'create');
+      if (t.gateAttendance &&
+          (!org.hasModule('project_management', 'attendance') ||
+              !(canLabourAttendance(context, 'read') ||
+                  canLabourAttendance(context, 'create')))) {
+        return false;
       }
-      if (t.path == '/pms/attendance/approvals') return canAccessLabourAttendanceApprovals(context);
-      if (t.path == '/pms/documents') return canDocument(context, 'read');
-      if (t.path == '/pms/quality') {
-        return canSnag(context, 'read') || canQualityChecklist(context, 'read');
+      if (t.gateAttendanceApprovals && !canAccessLabourAttendanceApprovals(context)) {
+        return false;
       }
-      if (t.path == '/pms/actions') return approvalsInboxTypesForContext(context).isNotEmpty;
+      if (t.gateDocuments && !showPmsDocumentsInMore(context)) return false;
+      if (t.gateQuality && !showPmsQualityInMore(context)) return false;
+      if (t.gateLabourTrades &&
+          !perms.isSuperAdmin &&
+          !canLabourTrade(context, 'read')) {
+        return false;
+      }
       return true;
     }).toList();
 
@@ -652,15 +751,18 @@ class MoreHubScreen extends StatelessWidget {
       appBar: const ModernAppBar(
         title: 'More',
         animateTitle: true,
-        actions: [WorkspaceSwitcherButton()],
+        actions: const [
+          WorkspaceSwitcherButton(),
+          UserProfileButton(),
+        ],
       ),
       body: StaggeredEntrance(
-        maxIndex: 6,
-        slide: 14,
-        itemMs: 400,
-        stepMs: 36,
-        scaleFrom: 0.96,
-        child: GridView(
+        maxIndex: 3,
+        slide: 12,
+        itemMs: 280,
+        stepMs: 24,
+        scaleFrom: 0.98,
+        child: GridView.builder(
           padding: AppTheme.pagePadding,
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
@@ -668,15 +770,13 @@ class MoreHubScreen extends StatelessWidget {
             crossAxisSpacing: 8,
             childAspectRatio: 1.7,
           ),
-          children: [
-            for (var i = 0; i < visible.length; i++)
-              EntranceItem(
-                index: i,
-                child: PressScale(
-                  child: _MoreTileButton(tile: visible[i]),
-                ),
-              ),
-          ],
+          itemCount: visible.length,
+          itemBuilder: (context, i) => EntranceItem(
+            index: i,
+            child: PressScale(
+              child: _MoreTileButton(tile: visible[i]),
+            ),
+          ),
         ),
       ),
     );
@@ -690,14 +790,28 @@ class _MoreTile {
     this.path,
     this.colorIndex,
     this.module,
-    this.submodule,
-  );
+    this.submodule, {
+    this.gateDocuments = false,
+    this.gateQuality = false,
+    this.gateAttendance = false,
+    this.gateAttendanceApprovals = false,
+    this.gateLabourTrades = false,
+    this.gateActionsInbox = false,
+    this.gateProgressHub = false,
+  });
   final String title;
   final IconData icon;
   final String path;
   final int colorIndex;
   final String? module;
   final String? submodule;
+  final bool gateDocuments;
+  final bool gateQuality;
+  final bool gateAttendance;
+  final bool gateAttendanceApprovals;
+  final bool gateLabourTrades;
+  final bool gateActionsInbox;
+  final bool gateProgressHub;
 }
 
 class _MoreTileButton extends StatelessWidget {
@@ -708,9 +822,12 @@ class _MoreTileButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = AppTheme.colorAt(tile.colorIndex);
-    final unread = tile.path == '/notifications'
-        ? context.watch<PushNotificationService>().unreadCount
-        : 0;
+    final badgeCount = switch (tile.path) {
+      '/notifications' => context.watch<PushNotificationService>().unreadCount,
+      '/pms/actions' when MobileFeatureFlags.approvalsInboxEnabled =>
+        context.watch<ApprovalsInboxBadge>().count, // full Actions inbox
+      _ => 0,
+    };
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -735,7 +852,7 @@ class _MoreTileButton extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               CountBadge(
-                count: unread,
+                count: badgeCount,
                 child: AppIconBadge(icon: tile.icon, color: color),
               ),
               const SizedBox(height: 8),

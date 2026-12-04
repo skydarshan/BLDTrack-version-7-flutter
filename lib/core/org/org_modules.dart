@@ -191,6 +191,7 @@ const workspacePermissionModules = {
     'snag',
     'document',
     'drawing',
+    'projectconstraint',
   ],
 };
 
@@ -346,8 +347,15 @@ Set<String> serverSubmoduleKeys(dynamic stored, String moduleKey) {
   return keys;
 }
 
-/// The live API stores these even when an older organisation document omitted them.
-const serverBackedSubmodules = {'structure', 'progress_model'};
+/// Submodule keys the current API catalog stores (see backend MODULE_CATALOG).
+/// Older org documents may omit these keys on GET; they are still writable on save.
+const serverBackedSubmodules = <String>{
+  'structure',
+  'progress_model',
+  'quality',
+  'documents',
+  'drawings',
+};
 
 /// Submodule keys in the client catalog that this server did not return.
 Set<String> unsupportedSubmoduleKeys(dynamic stored) {
@@ -370,21 +378,97 @@ Map<String, dynamic> modulesPayloadForServer({
   required dynamic rawStored,
 }) {
   final next = normalizeOrgModules(edited);
+  final drop = unsupportedSubmoduleKeys(rawStored);
   for (final moduleKey in next.keys.toList()) {
-    final known = serverSubmoduleKeys(rawStored, moduleKey);
-    if (known.isEmpty) continue;
     final mod = Map<String, dynamic>.from(next[moduleKey] as Map);
     final subs = Map<String, dynamic>.from(mod['submodules'] as Map);
-    subs.removeWhere(
-      (key, _) => !known.contains(key) && !serverBackedSubmodules.contains(key),
-    );
+    subs.removeWhere((key, _) => drop.contains(key) && !serverBackedSubmodules.contains(key));
     mod['submodules'] = subs;
     next[moduleKey] = mod;
   }
+  _mergeServerBackedPmSubmodulesIntoPayload(next, edited);
   return next;
+}
+
+/// Always send explicit PM entitlement flags the API catalog stores, even when
+/// older org documents omitted them on GET (backend merge only applies sent keys).
+void _mergeServerBackedPmSubmodulesIntoPayload(
+  Map<String, dynamic> payload,
+  Map<String, dynamic> edited,
+) {
+  final editedPm = normalizeOrgModules(edited)['project_management'];
+  if (editedPm is! Map) return;
+  final editedSubs = editedPm['submodules'];
+  if (editedSubs is! Map) return;
+
+  final pm = Map<String, dynamic>.from(payload['project_management'] as Map? ?? {});
+  final subs = Map<String, dynamic>.from(pm['submodules'] as Map? ?? {});
+  for (final key in serverBackedSubmodules) {
+    final value = editedSubs[key];
+    if (value is bool) subs[key] = value;
+  }
+  pm['submodules'] = subs;
+  payload['project_management'] = pm;
 }
 
 bool anyModuleEnabled(Map<String, dynamic>? modules) {
   final normalized = normalizeOrgModules(modules);
   return normalized.values.any((m) => m is Map && m['enabled'] == true);
+}
+
+/// How the API interprets a submodule flag on an org `modules` payload (see backend `normalizeModules`).
+///
+/// A missing key while the parent product is on is treated as enabled. The local
+/// [normalizeOrgModules] view keeps those off for editing; this helper is for
+/// comparing save responses only.
+bool orgSubmoduleEnabledInApiPayload(
+  dynamic modules,
+  String moduleKey,
+  String subKey,
+) {
+  final source = modules is Map ? Map<String, dynamic>.from(modules) : <String, dynamic>{};
+  final mod = source[moduleKey];
+  if (mod is! Map || mod['enabled'] != true) return false;
+  final subs = mod['submodules'];
+  if (subs is! Map) return true;
+  final raw = subs[subKey];
+  if (raw is bool) return raw;
+  return true;
+}
+
+const _droppedPmsSubmoduleLabels = {
+  'structure': 'Project Structure',
+  'progress_model': 'Progress Model',
+  'quality': 'Quality',
+  'documents': 'Documents',
+  'drawings': 'Drawings',
+};
+
+/// Whether [subKey] is explicitly enabled in the org editor view (missing = off).
+bool orgSubmoduleEnabledInEditorView(
+  dynamic modules,
+  String moduleKey,
+  String subKey,
+) {
+  final normalized = normalizeOrgModules(modules);
+  final mod = normalized[moduleKey];
+  if (mod is! Map || mod['enabled'] != true) return false;
+  final subs = mod['submodules'];
+  if (subs is! Map) return false;
+  return subs[subKey] == true;
+}
+
+/// PM submodules the user turned on in the payload but the API response still has off.
+List<String> droppedPmsEntitlementSubmodules(Map<String, dynamic> sent, dynamic returned) {
+  bool onSent(String key) => orgSubmoduleEnabledInEditorView(sent, 'project_management', key);
+
+  final dropped = <String>[];
+  for (final entry in _droppedPmsSubmoduleLabels.entries) {
+    final wanted = onSent(entry.key);
+    final got = orgSubmoduleEnabledInEditorView(returned, 'project_management', entry.key);
+    if (wanted != got) {
+      dropped.add(entry.value);
+    }
+  }
+  return dropped;
 }

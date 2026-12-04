@@ -11,6 +11,7 @@ import '../../../core/utils/share_bytes.dart';
 import '../services/dpr_api.dart';
 import '../services/pms_services.dart';
 import '../utils/dpr_format.dart';
+import '../utils/dpr_labour.dart';
 import '../widgets/media_widgets.dart';
 import '../widgets/pms_widgets.dart';
 
@@ -28,6 +29,7 @@ class _DprDetailScreenState extends State<DprDetailScreen> {
   String? _error;
   DprDetail? _detail;
   bool _busy = false;
+  bool _labourPdfBusy = false;
   bool _changed = false;
 
   List<Map<String, dynamic>> get _majorHistory {
@@ -203,6 +205,27 @@ class _DprDetailScreenState extends State<DprDetailScreen> {
     }
   }
 
+  Future<void> _exportLabourPdf() async {
+    setState(() => _labourPdfBusy = true);
+    try {
+      final bytes = await context.read<PmsServices>().dpr.exportLabourPdf(widget.reportId);
+      final site = dprSiteLabel(_report?['site']).replaceAll(RegExp(r'\s+'), '-');
+      await shareDownloadedBytes(
+        bytes: bytes,
+        filename: 'DLR-$site-${apiDay(DateTime.now())}.pdf',
+        text: 'Daily labour report',
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      final message = e.statusCode == 503
+          ? 'Labour report download is temporarily unavailable.'
+          : e.message;
+      showPmsSnack(context, message, error: true);
+    } finally {
+      if (mounted) setState(() => _labourPdfBusy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final report = _report;
@@ -223,6 +246,20 @@ class _DprDetailScreenState extends State<DprDetailScreen> {
                   tooltip: 'Export PDF',
                   onPressed: _busy ? null : _exportPdf,
                   icon: const Icon(Icons.picture_as_pdf_outlined),
+                ),
+              ),
+            if (report != null && status == 'approved')
+              PressScale(
+                child: IconButton(
+                  tooltip: 'Download labour report',
+                  onPressed: _labourPdfBusy ? null : _exportLabourPdf,
+                  icon: _labourPdfBusy
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.people_outline),
                 ),
               ),
             if (report != null && canDpr(context, 'update') && isDprEditable(status))
@@ -276,8 +313,10 @@ class _DprDetailScreenState extends State<DprDetailScreen> {
         : const <String, dynamic>{};
     final remarks = approval['remarks']?.toString() ?? '';
 
+    final labour = asMapList(report['labour'] is List ? report['labour'] as List : const []);
+
     return StaggeredEntrance(
-      maxIndex: 6,
+      maxIndex: 7,
       slide: 16,
       itemMs: 380,
       stepMs: 40,
@@ -338,18 +377,62 @@ class _DprDetailScreenState extends State<DprDetailScreen> {
         EntranceItem(index: 3, child: _section('Work performed', [
           Text(_text(report['work_performed'])),
         ])),
-        EntranceItem(index: 4, child: _lines(
+        EntranceItem(
+          index: 4,
+          child: _section('Labour', [
+            if (labour.isEmpty)
+              const Text('No labour logged')
+            else ...[
+              for (final row in labour)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${dprLabourContractorLabel(row)} · ${row['trade'] ?? '—'}',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '${dprLabourCategoryLabel(row['category']?.toString())} · Headcount ${row['headcount'] ?? '—'}',
+                        style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+                      ),
+                      if (dprLabourTaskLabel(row) != '—')
+                        Text('Task: ${dprLabourTaskLabel(row)}', style: const TextStyle(fontSize: 13)),
+                      if (dprLabourStructureLabel(row) != '—')
+                        Text('Structure: ${dprLabourStructureLabel(row)}', style: const TextStyle(fontSize: 13)),
+                      if ((row['remarks']?.toString().trim() ?? '').isNotEmpty)
+                        Text('Remarks: ${row['remarks']}', style: const TextStyle(fontSize: 13)),
+                    ],
+                  ),
+                ),
+              Text(
+                'Total headcount: ${dprLabourHeadcountTotal(labour)}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              if (status == 'approved')
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: OutlinedButton(
+                    onPressed: _labourPdfBusy ? null : _exportLabourPdf,
+                    child: Text(_labourPdfBusy ? 'Preparing labour report…' : 'Download labour report'),
+                  ),
+                ),
+            ],
+          ]),
+        ),
+        EntranceItem(index: 5, child: _lines(
           'Equipment',
           asMapList(report['equipment'] is List ? report['equipment'] as List : const []),
           (e) => '${e['name'] ?? '—'} · qty ${e['quantity'] ?? '—'} · ${e['hours_used'] ?? '—'} h',
         )),
-        EntranceItem(index: 5, child: _lines(
+        EntranceItem(index: 6, child: _lines(
           'Materials',
           asMapList(report['materials'] is List ? report['materials'] as List : const []),
           (m) =>
               '${m['name'] ?? '—'} · ${m['movement'] == 'received' ? 'Received' : 'Consumed'} · ${m['quantity'] ?? '—'} ${m['uom'] ?? ''}',
         )),
-        EntranceItem(index: 6, child: Column(
+        EntranceItem(index: 7, child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
         _lines(

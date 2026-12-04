@@ -41,6 +41,7 @@ const _defaultModules = [
   'dpr',
   'projectstructure',
   'projectmodel',
+  'projectconstraint',
 ];
 
 const _crudActions = ['create', 'read', 'update', 'delete'];
@@ -82,6 +83,8 @@ String? _moduleHint(String module) {
       return 'Read, create, update and delete buildings, floors and units.';
     case 'projectmodel':
       return 'Read opens the 3D viewer. Create, update and delete are not used.';
+    case 'projectconstraint':
+      return 'Read, add, update and delete blockers on a project: drawings, material, approvals.';
     case 'activity':
       return 'Granted with Project Management. Activities are also task work types.';
     default:

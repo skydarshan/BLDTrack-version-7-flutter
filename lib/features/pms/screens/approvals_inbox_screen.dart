@@ -232,14 +232,35 @@ class _ApprovalsInboxScreenState extends State<ApprovalsInboxScreen> {
     }
   }
 
+  int get _typeTotal => _allowedTypes.fold<int>(
+        0,
+        (sum, t) => sum + ((_counts[t] as num?)?.toInt() ?? 0),
+      );
+
+  String get _typeFilterLabel {
+    if (_typeFilter == null || _typeFilter!.isEmpty) {
+      return 'All types ($_typeTotal)';
+    }
+    final t = _typeFilter!;
+    return '${inboxTypeLabel(t)} (${(_counts[t] as num?)?.toInt() ?? 0})';
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_allowedTypes.isEmpty && !_loading) {
       return const Scaffold(
         appBar: ModernAppBar(title: 'Actions required'),
-        body: EmptyState(message: 'Nothing is waiting on your approval right now.'),
+        body: EmptyState(
+          message: 'Nothing is waiting on your approval right now.',
+        ),
       );
     }
+
+    final emptyHint = (_typeFilter != null && _typeFilter!.isNotEmpty) ||
+            (_siteId != null && _siteId!.isNotEmpty)
+        ? 'No approvals match these filters.'
+        : 'Approvals for daily reports, task completions, requisitions and '
+            'rate comparatives appear here.';
 
     return Scaffold(
       appBar: ModernAppBar(
@@ -247,58 +268,136 @@ class _ApprovalsInboxScreenState extends State<ApprovalsInboxScreen> {
         actions: [
           PressScale(
             child: IconButton(
-              tooltip: 'Filter type',
-              onPressed: _pickType,
-              icon: const Icon(Icons.category_rounded),
+              tooltip: 'Refresh',
+              onPressed: _loading ? null : () => _load(reset: true),
+              icon: const Icon(Icons.refresh_rounded),
             ),
           ),
-          if (_sites.length != 1)
-            PressScale(
-              child: IconButton(
-                tooltip: _siteLabel,
-                onPressed: _pickSite,
-                icon: const Icon(Icons.apartment_rounded),
-              ),
-            ),
         ],
       ),
       body: RefreshIndicator(
         onRefresh: () => _load(reset: true),
         child: _loading && _items.isEmpty
             ? const CenteredScrollLoader()
-            : ListView(
+            : CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: AppTheme.pagePadding,
-                children: [
-                  if (_error != null)
-                    ErrorBanner(message: _error!, onRetry: () => _load(reset: true)),
-                  if (_items.isEmpty && !_loading)
-                    const EmptyState(message: 'Inbox is empty for these filters.'),
-                  for (var i = 0; i < _items.length; i++) ...[
-                    _InboxRow(
-                      item: _items[i],
-                      onOpen: () {
-                        final path = inboxItemPath(_items[i]);
-                        if (path != null) context.push(path);
-                      },
-                      onApprove: inboxRowActions(_items[i]).approve
-                          ? () => _runAction(_items[i], 'approve')
-                          : null,
-                      onSendBack: inboxRowActions(_items[i]).sendBack
-                          ? () => _runAction(_items[i], 'send_back')
-                          : null,
-                    ),
-                  ],
-                  if (_hasMore)
-                    Center(
-                      child: TextButton(
-                        onPressed: () {
-                          _page += 1;
-                          _load();
-                        },
-                        child: const Text('Load more'),
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: AppTheme.pagePadding,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              AppIconBadge(
+                                icon: Icons.inbox_rounded,
+                                color: AppTheme.accent,
+                                size: 44,
+                                iconSize: 22,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Everything waiting on your approval, '
+                                      'oldest first.',
+                                      style: AppTheme.bodySmall.copyWith(
+                                        color: AppTheme.muted,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              FilterChip(
+                                label: Text(_typeFilterLabel),
+                                selected: _typeFilter != null &&
+                                    _typeFilter!.isNotEmpty,
+                                onSelected: (_) => _pickType(),
+                                avatar: const Icon(Icons.category_outlined, size: 18),
+                              ),
+                              if (_sites.length != 1)
+                                FilterChip(
+                                  label: Text(_siteLabel),
+                                  selected:
+                                      _siteId != null && _siteId!.isNotEmpty,
+                                  onSelected: (_) => _pickSite(),
+                                  avatar: const Icon(Icons.apartment_outlined, size: 18),
+                                ),
+                            ],
+                          ),
+                          if (_error != null) ...[
+                            const SizedBox(height: 8),
+                            ErrorBanner(
+                              message: _error!,
+                              onRetry: () => _load(reset: true),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
+                  ),
+                  if (_items.isEmpty && !_loading)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: EmptyState(message: emptyHint),
+                    )
+                  else
+                    SliverPadding(
+                      padding: AppTheme.pagePadding.copyWith(top: 0),
+                      sliver: SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, i) {
+                            if (i >= _items.length) return null;
+                            final item = _items[i];
+                            final rules = inboxRowActions(item);
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _InboxTableCard(
+                                item: item,
+                                onOpen: () {
+                                  final path = inboxItemPath(item);
+                                  if (path != null) context.push(path);
+                                },
+                                onApprove: rules.approve
+                                    ? () => _runAction(item, 'approve')
+                                    : null,
+                                onSendBack: rules.sendBack
+                                    ? () => _runAction(item, 'send_back')
+                                    : null,
+                                openLabel:
+                                    rules.approve ? 'Open' : 'Review',
+                              ),
+                            );
+                          },
+                          childCount: _items.length,
+                        ),
+                      ),
+                    ),
+                  if (_hasMore)
+                    SliverToBoxAdapter(
+                      child: Center(
+                        child: TextButton(
+                          onPressed: () {
+                            _page += 1;
+                            _load();
+                          },
+                          child: const Text('Load more'),
+                        ),
+                      ),
+                    ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 24)),
                 ],
               ),
       ),
@@ -306,56 +405,153 @@ class _ApprovalsInboxScreenState extends State<ApprovalsInboxScreen> {
   }
 }
 
-class _InboxRow extends StatelessWidget {
-  const _InboxRow({
+class _InboxTableCard extends StatelessWidget {
+  const _InboxTableCard({
     required this.item,
     required this.onOpen,
+    required this.openLabel,
     this.onApprove,
     this.onSendBack,
   });
 
   final Map<String, dynamic> item;
   final VoidCallback onOpen;
+  final String openLabel;
   final VoidCallback? onApprove;
   final VoidCallback? onSendBack;
 
   @override
   Widget build(BuildContext context) {
     final stage = item['stage']?.toString() ?? '';
-    return ModernListCard(
-      title: item['title']?.toString() ?? '—',
-      subtitle: [
-        inboxTypeLabel(item['type']?.toString()),
-        if (stage.isNotEmpty) inboxStageLabel(stage),
-        dprSiteLabel(item['site']),
-        waitingSinceLabel(item['waiting_since'] ?? item['createdAt']),
-      ].where((e) => e.isNotEmpty).join(' · '),
-      icon: Icons.inbox_rounded,
-      color: AppTheme.accent,
-      onTap: onOpen,
-      trailing: (onApprove != null || onSendBack != null)
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
+    final type = item['type']?.toString();
+    final reference = item['reference']?.toString();
+    final projectName = inboxProjectName(item);
+
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppTheme.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                if (onApprove != null)
-                  IconButton(
-                    tooltip: 'Approve',
-                    onPressed: onApprove,
-                    icon: const Icon(Icons.check_circle_outline),
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    inboxTypeLabel(type),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                if (onSendBack != null)
-                  IconButton(
-                    tooltip: 'Send back',
-                    onPressed: onSendBack,
-                    icon: const Icon(Icons.undo_rounded),
+                ),
+                if (stage.isNotEmpty)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    backgroundColor: AppTheme.surface,
+                    label: Text(inboxStageLabel(stage)),
                   ),
               ],
-            )
-          : IconButton(
-              tooltip: 'Open',
-              onPressed: onOpen,
-              icon: const Icon(Icons.arrow_forward_rounded),
             ),
+            const SizedBox(height: 6),
+            Text(
+              item['title']?.toString() ?? '—',
+              style: AppTheme.titleSmall.copyWith(fontSize: 15),
+            ),
+            if (reference != null && reference.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                reference,
+                style: AppTheme.bodySmall.copyWith(color: AppTheme.muted),
+              ),
+            ],
+            const SizedBox(height: 10),
+            _InboxMetaRow(
+              label: 'Site / project',
+              value: [
+                dprSiteLabel(item['site']),
+                if (projectName != null) projectName,
+              ].where((e) => e.isNotEmpty).join('\n'),
+            ),
+            _InboxMetaRow(
+              label: 'Requested by',
+              value: inboxRequestedByLabel(item),
+            ),
+            _InboxMetaRow(
+              label: 'Waiting',
+              value: inboxWaitingSince(item),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (onApprove != null)
+                  OutlinedButton.icon(
+                    onPressed: onApprove,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.success,
+                      side: const BorderSide(color: AppTheme.success),
+                    ),
+                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    label: const Text('Approve'),
+                  ),
+                if (onSendBack != null)
+                  OutlinedButton.icon(
+                    onPressed: onSendBack,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.warning,
+                      side: const BorderSide(color: AppTheme.warning),
+                    ),
+                    icon: const Icon(Icons.undo_rounded, size: 18),
+                    label: const Text('Send back'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: onOpen,
+                  icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                  label: Text(openLabel),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InboxMetaRow extends StatelessWidget {
+  const _InboxMetaRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 108,
+            child: Text(
+              label,
+              style: AppTheme.bodySmall.copyWith(
+                color: AppTheme.muted,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(value, style: AppTheme.bodySmall),
+          ),
+        ],
+      ),
     );
   }
 }

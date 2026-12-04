@@ -18,6 +18,9 @@ import '../../pms/widgets/media_widgets.dart';
 import '../../pms/widgets/pickers.dart';
 import '../../pms/widgets/pms_widgets.dart';
 import '../../settings/services/settings_apis.dart';
+import '../utils/procurement_permissions.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../org/org_session.dart';
 
 export 'procurement_home_screen.dart';
 
@@ -672,6 +675,14 @@ class _RrDetailScreenState extends State<RrDetailScreen> {
   }
 
   Future<void> _setStatus(String status) async {
+    if (!canActOnRrApproval(context, _doc)) {
+      showPmsSnack(
+        context,
+        'You are not allowed to approve or reject this requisition.',
+        error: true,
+      );
+      return;
+    }
     try {
       await context.read<AppServices>().rr.updateStatus(widget.id, {
         'status': status,
@@ -787,7 +798,7 @@ class _RrDetailScreenState extends State<RrDetailScreen> {
                       onTap: () => openAttachment(context, url),
                     ),
                 const SizedBox(height: 16),
-                if (['pending', 'revised'].contains(doc?['status']?.toString()))
+                if (canActOnRrApproval(context, doc))
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -2145,6 +2156,38 @@ class _RrApprovalsScreenState extends State<RrApprovalsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final user = context.watch<AuthProvider>().user;
+    final org = context.watch<OrgSession>().organization;
+    final canStep1 = canSeeProcurementApprovalStep(user, org, 'rr_approval', 1);
+    final canStep2 = canSeeProcurementApprovalStep(user, org, 'rr_approval', 2);
+    if (!canStep1 && !canStep2) {
+      return Scaffold(
+        extendBody: true,
+        appBar: const ModernAppBar(
+          title: 'RR Approvals',
+          actions: [PressScale(child: WorkspaceSwitcherButton())],
+        ),
+        body: const Center(
+          child: Padding(
+            padding: AppTheme.formPadding,
+            child: Text(
+              'Your role is not configured for RR approval queues.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
+    final effectiveStep = canStep1 && canStep2
+        ? _step
+        : (canStep1 ? 1 : 2);
+    if (effectiveStep != _step) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _step = effectiveStep);
+        _load();
+      });
+    }
     final visible = _items.where(_matches).toList();
     return Scaffold(
       extendBody: true,
@@ -2162,25 +2205,26 @@ class _RrApprovalsScreenState extends State<RrApprovalsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                EntranceItem(
-                  index: 0,
-                  child: Padding(
-                    padding: AppTheme.filterPadding,
-                    child: PressScale(
-                      child: SegmentedButton<int>(
-                        segments: const [
-                          ButtonSegment(value: 1, label: Text('Step 1')),
-                          ButtonSegment(value: 2, label: Text('Step 2')),
-                        ],
-                        selected: {_step},
-                        onSelectionChanged: (s) {
-                          setState(() => _step = s.first);
-                          _load();
-                        },
+                if (canStep1 && canStep2)
+                  EntranceItem(
+                    index: 0,
+                    child: Padding(
+                      padding: AppTheme.filterPadding,
+                      child: PressScale(
+                        child: SegmentedButton<int>(
+                          segments: const [
+                            ButtonSegment(value: 1, label: Text('Step 1')),
+                            ButtonSegment(value: 2, label: Text('Step 2')),
+                          ],
+                          selected: {effectiveStep},
+                          onSelectionChanged: (s) {
+                            setState(() => _step = s.first);
+                            _load();
+                          },
+                        ),
                       ),
                     ),
                   ),
-                ),
                 EntranceItem(
                   index: 1,
                   child: Padding(

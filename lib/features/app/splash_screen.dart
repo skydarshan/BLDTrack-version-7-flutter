@@ -23,9 +23,22 @@ class _SplashOverlayState extends State<SplashOverlay> with TickerProviderStateM
   bool _leaving = false;
   bool _gone = false;
 
+  static const _authWaitMax = Duration(seconds: 12);
+
   @override
   void initState() {
     super.initState();
+    Future<void>.delayed(_authWaitMax, () {
+      if (!mounted || _gone || _leaving) return;
+      if (_auth?.status != AuthStatus.unknown) return;
+      setState(() {
+        _introDone = true;
+        _leaving = true;
+      });
+      _exit.forward().whenComplete(() {
+        if (mounted) setState(() => _gone = true);
+      });
+    });
     _intro = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2200),
@@ -64,7 +77,8 @@ class _SplashOverlayState extends State<SplashOverlay> with TickerProviderStateM
   void _maybeExit() {
     if (!_introDone || _leaving || _gone || !mounted) return;
     final status = _auth?.status;
-    if (status == null || status == AuthStatus.unknown) return;
+    if (status == null) return;
+    if (status == AuthStatus.unknown) return;
     _leaving = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _gone) return;

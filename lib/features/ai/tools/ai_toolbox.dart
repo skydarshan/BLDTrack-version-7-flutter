@@ -236,6 +236,15 @@ class AiToolbox {
   /// Looks up the data an [AiIntent] needs before the model runs. Each entry
   /// is (description of the lookup, result) for the model's context.
   Future<List<(String, Map<String, dynamic>)>> prefetch(AiIntent intent, String question) async {
+    if (intent.area == AiIntent.personalPending) {
+      return [
+        ('get_my_overview()', await _guard(() => _overview({}))),
+        (
+          'list_pending_approvals(area: all)',
+          await _guard(() => _approvals({'area': 'all'})),
+        ),
+      ];
+    }
     if (intent.team) {
       if (!_allowed('project_management', 'projects')) return const [];
       List<Map<String, dynamic>> rows;

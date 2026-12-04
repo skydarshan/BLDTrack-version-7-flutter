@@ -1,0 +1,173 @@
+[
+    {
+        "Module":  "Platform",
+        "Screen":  "Workspace Procurement",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  "Procurement",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Actions required",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  null,
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "BldTrack AI",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Create DMR",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Daily Reports",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  "History",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "DMR Status",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Documents",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  "File attachment",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Inventory",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Notifications",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  null,
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Plans \u0026 Payments",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Progress hub",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  "Project\u0026#10;Select project",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Projects",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Quality",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  "Avidus int",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Rate Comparatives",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Requisitions",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Settings \u0026 Masters",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Site attendance",
+        "Navigate":  "PASS",
+        "Load":  "PASS",
+        "Title":  "Approvals inbox",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Tasks",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    },
+    {
+        "Module":  "More hub",
+        "Screen":  "Templates",
+        "Navigate":  "FAIL",
+        "Load":  "BLOCKED",
+        "Title":  "",
+        "ANR":  false,
+        "TestTag":  "QA-NAV-20261202-174848"
+    }
+]

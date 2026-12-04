@@ -19,14 +19,23 @@ import '../utils/pms_constants.dart';
 import '../widgets/media_widgets.dart';
 import '../utils/site_access.dart';
 import '../utils/structure_access.dart';
+import 'project_constraints_screen.dart';
 import '../widgets/pms_widgets.dart';
 import 'progress_model_screen.dart';
 import 'structure_tab.dart';
+import '../widgets/project_timeline_with_forecast.dart';
 
 class ProjectDetailScreen extends StatefulWidget {
-  const ProjectDetailScreen({super.key, required this.projectId});
+  const ProjectDetailScreen({
+    super.key,
+    required this.projectId,
+    this.initialTab = '',
+    this.openConstraintId = '',
+  });
 
   final String projectId;
+  final String initialTab;
+  final String openConstraintId;
 
   @override
   State<ProjectDetailScreen> createState() => _ProjectDetailScreenState();
@@ -42,6 +51,9 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
   Map<String, dynamic>? _project;
   List<Map<String, dynamic>> _tree = [];
   Map<String, dynamic>? _timeline;
+  Map<String, dynamic>? _scheduleForecast;
+  bool _forecastLoading = false;
+  String? _forecastBusy;
   Map<String, dynamic>? _board;
   bool _mediaBusy = false;
   String? _mediaError;
@@ -78,6 +90,12 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
     return showProgressModelTab(org, perms);
   }
 
+  bool _showConstraints() {
+    final org = context.read<OrgSession>();
+    final perms = Permissions(context.read<AuthProvider>().user);
+    return canSeeProjectConstraints(org, perms);
+  }
+
   void _fail(ApiException e) {
     if (!mounted) return;
     if (presentSiteAccessDenied(context, e, onNoAccess: (message) {
@@ -94,8 +112,22 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
   int _tabCount() {
     var length = 7;
     if (_showStructure()) length += 1;
+    if (_showConstraints()) length += 1;
     if (_showProgressModel()) length += 1;
     return length;
+  }
+
+  /// Constraints sits with Structure, before Progress Model. The first seven tabs stay put.
+  int? _constraintsTabIndex() {
+    if (!_showConstraints()) return null;
+    var index = 7;
+    if (_showStructure()) index += 1;
+    return index;
+  }
+
+  int? _structureTabIndex() {
+    if (!_showStructure()) return null;
+    return 7;
   }
 
   void _syncTabs() {
@@ -108,6 +140,21 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
     final next = TabController(length: length, vsync: this, initialIndex: index);
     next.addListener(_handleTab);
     _tabs = next;
+    _openInitialTab(next);
+  }
+
+  bool _openedInitialTab = false;
+
+  void _openInitialTab(TabController controller) {
+    if (_openedInitialTab || widget.initialTab != 'constraints') return;
+    final index = _constraintsTabIndex();
+    if (index == null || index >= controller.length) return;
+    _openedInitialTab = true;
+    if (controller.index == index) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _tabs != controller || index >= controller.length) return;
+      controller.index = index;
+    });
   }
 
   @override
@@ -172,12 +219,80 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
       } else if (index == 4) {
         final timeline = await api.projects.getTaskTimeline(widget.projectId);
         if (mounted) setState(() => _timeline = timeline);
+        await _loadScheduleForecast();
       } else if (index == 5) {
         final board = await api.tasks.board(projectId: widget.projectId);
         if (mounted) setState(() => _board = board);
       }
     } on ApiException catch (e) {
       _fail(e);
+    }
+  }
+
+  Future<void> _loadScheduleForecast() async {
+    setState(() => _forecastLoading = true);
+    try {
+      final data =
+          await context.read<PmsServices>().projects.getScheduleForecast(widget.projectId);
+      if (!mounted) return;
+      setState(() {
+        _scheduleForecast = data;
+        _forecastLoading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _forecastLoading = false);
+      _fail(e);
+    } catch (_) {
+      if (mounted) setState(() => _forecastLoading = false);
+    }
+  }
+
+  Future<void> _refreshScheduleEstimates() async {
+    setState(() => _forecastBusy = 'refresh');
+    try {
+      final data = await context
+          .read<PmsServices>()
+          .projects
+          .refreshScheduleEstimates(widget.projectId);
+      if (!mounted) return;
+      setState(() {
+        _scheduleForecast = data;
+        _forecastBusy = null;
+      });
+      final timeline = await context.read<PmsServices>().projects.getTaskTimeline(widget.projectId);
+      if (mounted) setState(() => _timeline = timeline);
+      if (mounted) showPmsSnack(context, 'Schedule estimates refreshed');
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _forecastBusy = null);
+        _fail(e);
+      }
+    }
+  }
+
+  Future<void> _acceptScheduleEstimates(List<String> taskIds, void Function() clear) async {
+    if (taskIds.isEmpty) return;
+    setState(() => _forecastBusy = 'accept');
+    try {
+      final data = await context.read<PmsServices>().projects.acceptScheduleEstimates(
+            widget.projectId,
+            {'task_ids': taskIds},
+          );
+      if (!mounted) return;
+      setState(() {
+        _scheduleForecast = data;
+        _forecastBusy = null;
+      });
+      clear();
+      final timeline = await context.read<PmsServices>().projects.getTaskTimeline(widget.projectId);
+      if (mounted) setState(() => _timeline = timeline);
+      if (mounted) showPmsSnack(context, 'Accepted ${taskIds.length} estimate(s) into plan');
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _forecastBusy = null);
+        _fail(e);
+      }
     }
   }
 
@@ -651,8 +766,13 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
     context.watch<OrgSession>();
     context.watch<AuthProvider>();
     final showStructure = _showStructure();
+    final showConstraints = _showConstraints();
     final showProgress = _showProgressModel();
-    final progressIndex = 7 + (showStructure ? 1 : 0);
+    final progressIndex = 7 + (showStructure ? 1 : 0) + (showConstraints ? 1 : 0);
+    final perms = Permissions(context.watch<AuthProvider>().user);
+    final canCreateStructure =
+        showStructure && canStructureAction(perms, 'create');
+    final structureTab = _structureTabIndex();
     final project = _project ??
         ((_overview?['project'] is Map)
             ? Map<String, dynamic>.from(_overview!['project'] as Map)
@@ -730,6 +850,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
             const Tab(text: 'Board'),
             const Tab(text: 'Import'),
             if (showStructure) const Tab(text: 'Structure'),
+            if (showConstraints) const Tab(text: 'Constraints'),
             if (showProgress) const Tab(text: 'Progress Model'),
           ],
         ),
@@ -777,7 +898,16 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
                       nodes: _tree,
                       onOpen: (id) => context.push('/pms/tasks/$id'),
                     ),
-                    _TimelineTab(timeline: _timeline),
+                    ProjectTimelineWithForecast(
+                      timeline: _timeline,
+                      forecast: _scheduleForecast,
+                      forecastBusy: _forecastBusy,
+                      forecastLoading: _forecastLoading,
+                      archived: project?['status']?.toString() == 'archived',
+                      onRefresh: _refreshScheduleEstimates,
+                      onAccept: _acceptScheduleEstimates,
+                      onReloadForecast: _loadScheduleForecast,
+                    ),
                     _BoardTab(
                       board: _board,
                       onOpen: (id) => context.push('/pms/tasks/$id'),
@@ -794,11 +924,25 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
                       onTemplate: _downloadImportTemplate,
                     ),
                     if (showStructure) StructureTab(projectId: widget.projectId),
+                    if (showConstraints)
+                      PrimaryScrollController.none(
+                        child: ProjectConstraintsPanel(
+                          projectId: widget.projectId,
+                          openId: widget.openConstraintId,
+                          fill: true,
+                          scrollableTab: true,
+                        ),
+                      ),
                     if (showProgress)
                       ProgressModelView(
                         projectId: widget.projectId,
                         tabController: _tabs,
                         tabIndex: progressIndex,
+                        canCreateStructure: canCreateStructure,
+                        canOpenStructure: showStructure,
+                        onOpenStructure: structureTab != null
+                            ? () => _tabs?.animateTo(structureTab)
+                            : null,
                       ),
                   ],
                 ),
