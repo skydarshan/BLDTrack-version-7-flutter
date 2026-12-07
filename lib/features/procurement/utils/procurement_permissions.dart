@@ -46,10 +46,11 @@ bool canSeeProcurementApprovalStep(
   int step,
 ) {
   final perms = Permissions(user);
+  // Super Admin sees both queues on mobile (same as web), even if org payload omits config.
+  if (perms.isSuperAdmin) return true;
   final cfg = procurementApprovalConfig(organization, section);
   if (!_approvalEnabled(cfg)) return false;
   if (step == 2 && _approvalSteps(cfg) != 2) return false;
-  if (perms.isSuperAdmin) return true;
   final approvers = cfg?['approvers'];
   if (approvers is! Map) return false;
   final roleId = _currentUserRoleId(user);
@@ -139,4 +140,10 @@ bool canPoRoReject(BuildContext context, Map<String, dynamic>? doc) {
   final status = doc?['status']?.toString() ?? '';
   if (status.toLowerCase() == 'rejected') return false;
   return canPoRoApprove(context, 'approval_pending');
+}
+
+/// Web: `can.requisitionorder.create_DMR` — link PO to gate receive (DMR order).
+bool canCreateDmrFromPo(BuildContext context) {
+  final perms = Permissions(context.read<AuthProvider>().user);
+  return perms.isSuperAdmin || perms.can('requisitionorder', 'create_DMR');
 }

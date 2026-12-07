@@ -380,6 +380,7 @@ class RequisitionOrdersApi {
     if (root != null) {
       doc['_rejectPO'] = root['rejectPO'] == true;
       doc['_canRevise'] = root['revision'] != false;
+      doc['_createDmrAllowed'] = root['create_dmr'] == true;
     }
     return doc;
   }
@@ -411,6 +412,20 @@ class RequisitionOrdersApi {
     final res = await _client.put<Map<String, dynamic>>(
       '/requisition-orders/$id/approval',
       data: data,
+    );
+    return unwrapDataMap(res.data);
+  }
+
+  /// Vendor-signed PO upload on an already-approved order (also creates DMR order if missing).
+  Future<Map<String, dynamic>> approvalWithVendorFile(
+    String id, {
+    required MultipartFileEntry file,
+  }) async {
+    final res = await _client.postNamedMultipart<Map<String, dynamic>>(
+      '/requisition-orders/$id/approval',
+      fields: {'status': 'approved'},
+      namedFiles: {'po_files': file},
+      put: true,
     );
     return unwrapDataMap(res.data);
   }

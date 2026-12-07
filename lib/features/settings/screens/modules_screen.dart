@@ -143,10 +143,13 @@ class _ModulesScreenState extends State<ModulesScreen> {
     final descriptionCtrl = TextEditingController();
     final fieldErrors = <String, String>{};
 
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
             return Padding(
@@ -210,9 +213,8 @@ class _ModulesScreenState extends State<ModulesScreen> {
                             'displayName': displayCtrl.text.trim(),
                             'description': descriptionCtrl.text.trim(),
                           });
-                          if (!context.mounted) return;
-                          await showSavedConfirmation(context, 'Module created successfully');
-                          if (ctx.mounted) Navigator.pop(ctx, true);
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx, true);
                         } on ApiException catch (e) {
                           if (!context.mounted) return;
                           setLocal(() {
@@ -234,10 +236,15 @@ class _ModulesScreenState extends State<ModulesScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    displayCtrl.dispose();
-    descriptionCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      displayCtrl.dispose();
+      descriptionCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(context, 'Module created successfully');
+      _load();
+    }
   }
 
   @override

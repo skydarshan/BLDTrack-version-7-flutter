@@ -13,7 +13,9 @@ import '../../app/app_services.dart';
 import '../../pms/widgets/media_widgets.dart';
 import '../../pms/widgets/pickers.dart';
 import '../../pms/widgets/pms_widgets.dart';
+import '../utils/procurement_navigation.dart';
 import '../utils/procurement_permissions.dart';
+import '../utils/rc_approval_helpers.dart';
 
 const _gstOptions = ['0', '5', '12', '18', '28'];
 const _orderTypes = ['Purchase Order', 'Work Order'];
@@ -356,7 +358,7 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
           {
             'item_id': item.itemId,
             'qty': item.qty,
-            if (item.uomId != null) 'uom': item.uomId,
+            if (looksLikeObjectId(item.uomId)) 'uom': item.uomId,
             'remark': item.remark,
             'procurement_remarks': item.procurement.text.trim(),
             'brandName': item.brandIds,
@@ -435,7 +437,10 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
       });
       if (submit) {
         showPmsSnack(context, 'Comparative submitted');
-        context.pop();
+        leaveRateComparativeAfterDecision(
+          context,
+          fromRateApprovalsInbox: _stage == 'rate_approval',
+        );
       } else {
         showPmsSnack(context, 'Draft saved');
       }
@@ -451,8 +456,6 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
   }
 
   Future<void> _setStatus(String status) async {
-    setState(() => _saving = true);
-    try {
     if (!_canApproveRate(context)) {
       showPmsSnack(
         context,
@@ -461,24 +464,56 @@ class _RcEditorScreenState extends State<RcEditorScreen> {
       );
       return;
     }
-      final body = _payload(submit: true);
-      await context.read<AppServices>().rc.updateStatus(widget.id, {
-        'status': status,
-        'items': body['items'],
-        'vendors_total': body['vendors_total'],
-        if (_remarks.text.trim().isNotEmpty) 'remarks': _remarks.text.trim(),
-      });
+    setState(() => _saving = true);
+    try {
+      final doc = await context.read<AppServices>().rc.getById(widget.id);
+      if (!mounted) return;
+      if (status == 'approved') {
+        final vendors = rcVendorsTotalPayload(doc['vendors_total']);
+        if (vendors.isEmpty) {
+          showPmsSnack(context, 'Vendor totals missing on this comparative.', error: true);
+          return;
+        }
+        final missingQuote = vendors.any(
+          (row) => !isProcurementFileUrl(row['vendor_quotation']?.toString()),
+        );
+        if (missingQuote) {
+          showPmsSnack(
+            context,
+            'Each vendor needs a quotation file URL (https:// or s3://). '
+            'Upload quotations on web or re-upload here, then approve.',
+            error: true,
+          );
+          return;
+        }
+        final siteBlocker = await prepareSiteBeforeRateComparativeApproval(
+          context.read<AppServices>().settings,
+          doc,
+        );
+        if (!mounted) return;
+        if (siteBlocker != null) {
+          showPmsSnack(context, siteBlocker, error: true);
+          return;
+        }
+      }
+      var payload = rcStatusPayload(doc, status);
+      final remarks = _remarks.text.trim();
+      if (remarks.isNotEmpty) payload['remarks'] = remarks;
+      await context.read<AppServices>().rc.updateStatus(widget.id, payload);
       if (!mounted) return;
       showPmsSnack(context, 'Marked $status');
-      context.pop();
+      leaveRateComparativeAfterDecision(
+        context,
+        fromRateApprovalsInbox: _stage == 'rate_approval',
+      );
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => _saving = false);
-      showPmsSnack(context, e.message, error: true);
+      showPmsSnack(context, e.displayMessage, error: true);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _saving = false);
       showPmsSnack(context, e.toString(), error: true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 

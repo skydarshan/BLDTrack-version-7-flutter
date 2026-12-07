@@ -112,144 +112,23 @@ class _VendorsScreenState extends State<VendorsScreen> {
       return;
     }
 
-    final nameCtrl =
-        TextEditingController(text: row?['vendor_name']?.toString() ?? '');
-    final contactCtrl =
-        TextEditingController(text: row?['contact_person']?.toString() ?? '');
-    final phoneCtrl =
-        TextEditingController(text: _joinList(row?['phone_number']));
-    final emailCtrl = TextEditingController(text: _joinList(row?['email']));
-    final gstCtrl =
-        TextEditingController(text: row?['gst_number']?.toString() ?? '');
-    final panCtrl =
-        TextEditingController(text: row?['pan_number']?.toString() ?? '');
-    var address = addressFrom(row?['address']);
-    final fieldErrors = FieldErrors();
-
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setLocal) {
-        return Padding(
-          padding: AppTheme.sheetPadding(ctx),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  isEdit ? 'Edit Vendor' : 'Add Vendor',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: nameCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Vendor name *',
-                    errorText: fieldErrors['name'],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: contactCtrl,
-                  decoration:
-                      const InputDecoration(labelText: 'Contact person'),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: phoneCtrl,
-                  keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(
-                    labelText: 'Phone numbers (comma-separated)',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: emailCtrl,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Emails (comma-separated)',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: gstCtrl,
-                  decoration: const InputDecoration(labelText: 'GST number'),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: panCtrl,
-                  decoration: const InputDecoration(labelText: 'PAN number'),
-                ),
-                AddressFields(
-                  values: address,
-                  onChanged: (k, v) => address[k] = v,
-                ),
-                FilledButton(
-                  onPressed: () async {
-                    fieldErrors.clear();
-                    fieldErrors.set('name', requiredText(nameCtrl.text, 'Vendor name'));
-                    if (fieldErrors.hasErrors) {
-                      setLocal(() {});
-                      showPmsSnack(context, fieldErrors.messages.first, error: true);
-                      return;
-                    }
-                    final payload = {
-                      'vendor_name': nameCtrl.text.trim(),
-                      'contact_person': contactCtrl.text.trim(),
-                      'dialcode': 91,
-                      'phone_number': _splitCsv(phoneCtrl.text),
-                      'email': _splitCsv(emailCtrl.text),
-                      'gst_number': gstCtrl.text.trim(),
-                      'pan_number': panCtrl.text.trim(),
-                      'address': address,
-                    };
-                    try {
-                      final api = context.read<SettingsApis>().vendors;
-                      if (isEdit) {
-                        await api.update(idOf(row)!, payload);
-                      } else {
-                        await api.create(payload);
-                      }
-                      if (!context.mounted) return;
-                      await showSavedConfirmation(
-                        context,
-                        isEdit ? 'Vendor updated' : 'Vendor created',
-                      );
-                      if (ctx.mounted) Navigator.pop(ctx, true);
-                    } on ApiException catch (e) {
-                      if (!context.mounted) return;
-                      setLocal(() {
-                        for (final entry in apiFieldErrors(e).entries) {
-                          fieldErrors.set(entry.key, entry.value);
-                        }
-                      });
-                      showPmsSnack(context, formatApiErrorSummary(e), error: true);
-                    }
-                  },
-                  child: Text(isEdit ? 'Save' : 'Create'),
-                ),
-              ],
-            ),
-          ),
-        );
-          },
-        );
-      },
+      useRootNavigator: true,
+      builder: (ctx) => _VendorFormSheet(
+        isEdit: isEdit,
+        row: row,
+        splitCsv: _splitCsv,
+      ),
     );
-
-    nameCtrl.dispose();
-    contactCtrl.dispose();
-    phoneCtrl.dispose();
-    emailCtrl.dispose();
-    gstCtrl.dispose();
-    panCtrl.dispose();
-    if (saved == true) _load();
+    if (saved == true && mounted) {
+      showPmsSnack(
+        context,
+        isEdit ? 'Vendor updated' : 'Vendor created',
+      );
+      _load();
+    }
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {
@@ -414,6 +293,171 @@ class _VendorsScreenState extends State<VendorsScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _VendorFormSheet extends StatefulWidget {
+  const _VendorFormSheet({
+    required this.isEdit,
+    required this.row,
+    required this.splitCsv,
+  });
+
+  final bool isEdit;
+  final Map<String, dynamic>? row;
+  final List<String> Function(String raw) splitCsv;
+
+  @override
+  State<_VendorFormSheet> createState() => _VendorFormSheetState();
+}
+
+class _VendorFormSheetState extends State<_VendorFormSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _contactCtrl;
+  late final TextEditingController _phoneCtrl;
+  late final TextEditingController _emailCtrl;
+  late final TextEditingController _gstCtrl;
+  late final TextEditingController _panCtrl;
+  late Map<String, String> _address;
+  final _fieldErrors = FieldErrors();
+
+  @override
+  void initState() {
+    super.initState();
+    final row = widget.row;
+    _nameCtrl = TextEditingController(text: row?['vendor_name']?.toString() ?? '');
+    _contactCtrl =
+        TextEditingController(text: row?['contact_person']?.toString() ?? '');
+    _phoneCtrl = TextEditingController(text: _joinList(row?['phone_number']));
+    _emailCtrl = TextEditingController(text: _joinList(row?['email']));
+    _gstCtrl = TextEditingController(text: row?['gst_number']?.toString() ?? '');
+    _panCtrl = TextEditingController(text: row?['pan_number']?.toString() ?? '');
+    _address = addressFrom(row?['address']);
+  }
+
+  String _joinList(dynamic raw) {
+    if (raw is List) {
+      return raw.map((e) => e.toString()).where((e) => e.isNotEmpty).join(', ');
+    }
+    return raw?.toString() ?? '';
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _contactCtrl.dispose();
+    _phoneCtrl.dispose();
+    _emailCtrl.dispose();
+    _gstCtrl.dispose();
+    _panCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    _fieldErrors.clear();
+    _fieldErrors.set('name', requiredText(_nameCtrl.text, 'Vendor name'));
+    if (_fieldErrors.hasErrors) {
+      setState(() {});
+      showPmsSnack(context, _fieldErrors.messages.first, error: true);
+      return;
+    }
+    final payload = {
+      'vendor_name': _nameCtrl.text.trim(),
+      'contact_person': _contactCtrl.text.trim(),
+      'dialcode': 91,
+      'phone_number': widget.splitCsv(_phoneCtrl.text),
+      'email': widget.splitCsv(_emailCtrl.text),
+      'gst_number': _gstCtrl.text.trim(),
+      'pan_number': _panCtrl.text.trim(),
+      'address': _address,
+    };
+    try {
+      final api = context.read<SettingsApis>().vendors;
+      if (widget.isEdit) {
+        await api.update(idOf(widget.row)!, payload);
+      } else {
+        await api.create(payload);
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        for (final entry in apiFieldErrors(e).entries) {
+          _fieldErrors.set(entry.key, entry.value);
+        }
+      });
+      showPmsSnack(context, formatApiErrorSummary(e), error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: AppTheme.sheetPadding(context),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              widget.isEdit ? 'Edit Vendor' : 'Add Vendor',
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _nameCtrl,
+              decoration: InputDecoration(
+                labelText: 'Vendor name *',
+                errorText: _fieldErrors['name'],
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              controller: _contactCtrl,
+              decoration: const InputDecoration(labelText: 'Contact person'),
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              controller: _phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone numbers (comma-separated)',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              controller: _emailCtrl,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'Emails (comma-separated)',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              controller: _gstCtrl,
+              decoration: const InputDecoration(labelText: 'GST number'),
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              controller: _panCtrl,
+              decoration: const InputDecoration(labelText: 'PAN number'),
+            ),
+            AddressFields(
+              values: _address,
+              onChanged: (k, v) => _address[k] = v,
+            ),
+            FilledButton(
+              onPressed: _submit,
+              child: Text(widget.isEdit ? 'Save' : 'Create'),
+            ),
+          ],
+        ),
       ),
     );
   }

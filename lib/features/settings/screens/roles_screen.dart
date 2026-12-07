@@ -362,10 +362,13 @@ class _RolesScreenState extends State<RolesScreen> {
     var matrix = _initialMatrix(existing);
     final fieldErrors = FieldErrors();
 
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
             return Padding(
@@ -573,12 +576,8 @@ class _RolesScreenState extends State<RolesScreen> {
                               });
                             }
                           }
-                          if (!context.mounted) return;
-                          await showSavedConfirmation(
-                            context,
-                            isEdit ? 'Role updated' : 'Role created',
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx, true);
                         } on ApiException catch (e) {
                           if (!context.mounted) return;
                           setLocal(() {
@@ -600,9 +599,14 @@ class _RolesScreenState extends State<RolesScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    descCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      descCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(context, isEdit ? 'Role updated' : 'Role created');
+      _load();
+    }
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {

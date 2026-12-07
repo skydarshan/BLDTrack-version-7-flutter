@@ -91,6 +91,19 @@ class ApiException implements Exception {
   /// Joi / API validation details (`errors` or `details` array).
   List<dynamic> get fieldErrors => errors;
 
+  /// Human-readable message; includes first Joi/Mongoose field when present.
+  String get displayMessage {
+    for (final entry in fieldErrors) {
+      if (entry is! Map) continue;
+      final field = entry['field']?.toString();
+      final detail = entry['message']?.toString();
+      if (detail == null || detail.isEmpty) continue;
+      if (field != null && field.isNotEmpty) return '$field: $detail';
+      return detail;
+    }
+    return message;
+  }
+
   static String _fallbackMessage(DioException error) {
     switch (error.type) {
       case DioExceptionType.connectionTimeout:

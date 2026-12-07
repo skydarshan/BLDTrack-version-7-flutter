@@ -162,10 +162,13 @@ class _UsersScreenState extends State<UsersScreen> {
     var optionsLoaded = false;
     final fieldErrors = FieldErrors();
 
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
             if (!optionsLoaded) {
@@ -320,12 +323,8 @@ class _UsersScreenState extends State<UsersScreen> {
                           } else {
                             await api.create(payload);
                           }
-                          if (!context.mounted) return;
-                          await showSavedConfirmation(
-                            context,
-                            isEdit ? 'User updated' : 'User created',
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx, true);
                         } on ApiException catch (e) {
                           if (!context.mounted) return;
                           setLocal(() {
@@ -347,11 +346,16 @@ class _UsersScreenState extends State<UsersScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    phoneCtrl.dispose();
-    emailCtrl.dispose();
-    passwordCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      phoneCtrl.dispose();
+      emailCtrl.dispose();
+      passwordCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(context, isEdit ? 'User updated' : 'User created');
+      _load();
+    }
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {

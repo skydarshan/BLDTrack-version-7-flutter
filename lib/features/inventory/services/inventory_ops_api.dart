@@ -95,14 +95,6 @@ class InventoryOpsApi {
     return unwrapDataMap(res.data);
   }
 
-  Future<Map<String, dynamic>> updateImr(String id, Map<String, dynamic> data) async {
-    final res = await _client.put<Map<String, dynamic>>('/material-issue-records/$id', data: data);
-    return unwrapDataMap(res.data);
-  }
-
-  Future<void> deleteImr(String id) =>
-      _client.delete<Map<String, dynamic>>('/material-issue-records/$id');
-
   Future<List<int>> downloadImrPdf(String id) =>
       _client.downloadBytes('/material-issue-records/$id/download-pdf');
 
@@ -142,9 +134,6 @@ class InventoryOpsApi {
     final res = await _client.post<Map<String, dynamic>>('/inter-site-transfers', data: data);
     return unwrapDataMap(res.data);
   }
-
-  Future<void> deleteTransfer(String id) =>
-      _client.delete<Map<String, dynamic>>('/inter-site-transfers/$id');
 
   Future<Map<String, dynamic>> updateTransferStatus(String id, String status) async {
     final res = await _client.patch<Map<String, dynamic>>(
@@ -198,8 +187,6 @@ class InventoryOpsApi {
     final res = await _client.post<Map<String, dynamic>>('/scrapes', data: data);
     return unwrapDataMap(res.data);
   }
-
-  Future<void> deleteScrap(String id) => _client.delete<Map<String, dynamic>>('/scrapes/$id');
 
   Future<Map<String, dynamic>> approveScrap(String id, Map<String, dynamic> data) async {
     final res = await _client.patch<Map<String, dynamic>>('/scrapes/$id/approval', data: data);

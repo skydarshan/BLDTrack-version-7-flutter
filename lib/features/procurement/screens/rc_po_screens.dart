@@ -1,7 +1,9 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exception.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/widgets/sort_menu.dart';
@@ -18,7 +20,11 @@ import '../../pms/widgets/pms_widgets.dart';
 import '../../settings/services/settings_apis.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../org/org_session.dart';
+import '../utils/po_dmr_payload.dart';
+import '../utils/po_send_for_approval.dart';
+import '../utils/procurement_navigation.dart';
 import '../utils/procurement_permissions.dart';
+import '../utils/rc_approval_helpers.dart';
 import 'procurement_screens.dart';
 
 class RcListScreen extends StatefulWidget {
@@ -129,12 +135,13 @@ class _RcListScreenState extends State<RcListScreen> {
     try {
       final rc = context.read<AppServices>().rc;
       final tab = _rcTabs[_tab];
+      final isRateApprovalInbox = tab.stage == 'rate_approval';
       final res = await rc.list({
         'page': _page,
         'limit': 20,
         'sortBy': _sortBy,
         'sortOrder': _sortOrder,
-        'status': tab.status,
+        if (!isRateApprovalInbox) 'status': tab.status,
         'stage': tab.stage,
         if (_search.isNotEmpty) 'comparative_no': _search,
         if (_siteId != null) 'site': _siteId,
@@ -150,8 +157,15 @@ class _RcListScreenState extends State<RcListScreen> {
         _approvalCount = _countOf(counts['rate_approval'], 'pending');
       } catch (_) {}
       if (!mounted) return;
+      var rows = res.items;
+      if (isRateApprovalInbox) {
+        rows = rows.where((row) {
+          final status = row['status']?.toString();
+          return status == 'pending' || status == 'revised';
+        }).toList();
+      }
       setState(() {
-        _items = res.items;
+        _items = rows;
         _pagination = res.pagination;
         _loading = false;
       });
@@ -664,12 +678,9 @@ class _RcDetailScreenState extends State<RcDetailScreen> {
       return;
     }
     if (status == 'approved') {
-      final missingQuote = asMapList(vendors).any((v) {
-        final quote = v['vendor_quotation']?.toString() ?? '';
-        return !(quote.startsWith('https://') ||
-            quote.startsWith('http://') ||
-            quote.startsWith('s3://'));
-      });
+      final missingQuote = asMapList(vendors).any(
+        (v) => !isProcurementFileUrl(v['vendor_quotation']?.toString()),
+      );
       if (missingQuote) {
         showPmsSnack(
           context,
@@ -678,14 +689,27 @@ class _RcDetailScreenState extends State<RcDetailScreen> {
         );
         return;
       }
+      final siteBlocker = await prepareSiteBeforeRateComparativeApproval(
+        context.read<AppServices>().settings,
+        doc,
+      );
+      if (!mounted) return;
+      if (siteBlocker != null) {
+        showPmsSnack(context, siteBlocker, error: true);
+        return;
+      }
     }
     try {
       await context.read<AppServices>().rc.updateStatus(widget.id, payload);
       if (!mounted) return;
       showPmsSnack(context, 'Updated');
+      if (status == 'approved' || status == 'rejected' || status == 'revise') {
+        leaveRateComparativeAfterDecision(context, fromRateApprovalsInbox: false);
+        return;
+      }
       _load();
     } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
+      if (mounted) showPmsSnack(context, e.displayMessage, error: true);
     }
   }
 
@@ -1609,6 +1633,8 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
   Map<String, dynamic>? _doc;
   bool _loading = true;
   bool _docsBusy = false;
+  bool _linkingDmr = false;
+  bool _sendingForApproval = false;
   String? _error;
 
   @override
@@ -1644,10 +1670,84 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
     }
     try {
       await context.read<AppServices>().po.approval(widget.id, {'status': 'approved'});
-      showPmsSnack(context, 'Approved');
-      _load();
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      final linkAfterApprove =
+          _doc?['_createDmrAllowed'] == true && canCreateDmrFromPo(context);
+      if (linkAfterApprove) {
+        await _linkPoToDmr(silent: true);
+      } else {
+        showPmsSnack(context, 'Approved');
+      }
     } on ApiException catch (e) {
       showPmsSnack(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _linkPoToDmr({bool silent = false}) async {
+    final doc = _doc;
+    if (doc == null) return;
+    if (!canCreateDmrFromPo(context)) {
+      showPmsSnack(context, 'No permission to prepare gate receive (DMR)', error: true);
+      return;
+    }
+    if (doc['_createDmrAllowed'] != true) {
+      showPmsSnack(
+        context,
+        'This PO is already linked for gate receive, or DMR is not allowed',
+        error: true,
+      );
+      return;
+    }
+    setState(() => _linkingDmr = true);
+    try {
+      final payload = buildDmrPurchaseOrderPayloadFromPo(doc);
+      await context.read<AppServices>().dmr.createOrder(payload);
+      if (!mounted) return;
+      showPmsSnack(
+        context,
+        silent
+            ? 'Approved — PO is ready in Create DMR'
+            : 'PO linked. Open Create DMR to receive material.',
+      );
+      await _load();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      showPmsSnack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _linkingDmr = false);
+    }
+  }
+
+  Future<void> _uploadVendorPoFile() async {
+    if (!canCreateDmrFromPo(context)) {
+      showPmsSnack(context, 'No permission to upload vendor PO', error: true);
+      return;
+    }
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'xls', 'xlsx'],
+      withData: true,
+    );
+    final file = picked?.files.single;
+    if (file == null || file.bytes == null) return;
+    setState(() => _docsBusy = true);
+    try {
+      await context.read<AppServices>().po.approvalWithVendorFile(
+        widget.id,
+        file: MultipartFileEntry(
+          filename: file.name,
+          bytes: file.bytes!,
+        ),
+      );
+      if (!mounted) return;
+      showPmsSnack(context, 'Vendor PO file uploaded');
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) showPmsSnack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _docsBusy = false);
     }
   }
 
@@ -1662,6 +1762,59 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
       _load();
     } on ApiException catch (e) {
       showPmsSnack(context, e.message, error: true);
+    }
+  }
+
+  /// Submits `approval_pending` on the server (web: Generate Order). Opens edit only if header fields are missing.
+  Future<void> _sendForApproval() async {
+    final doc = _doc;
+    if (doc == null || _sendingForApproval) return;
+    if (!poHasHeaderFieldsForSend(doc)) {
+      showPmsSnack(
+        context,
+        'Add PO number, billing company, start and due dates on edit first.',
+        error: true,
+      );
+      final updated = await context.push<bool>(
+        '/procurement/po/${widget.id}/edit?intent=send',
+      );
+      if (updated == true && mounted) _load();
+      return;
+    }
+    setState(() => _sendingForApproval = true);
+    try {
+      List<Map<String, dynamic>> companies = [];
+      try {
+        companies = await context.read<SettingsApis>().companies.listAll();
+      } catch (_) {
+        companies = [];
+      }
+      if (!mounted) return;
+      final body = poSendForApprovalUpdateBody(doc: doc, companies: companies);
+      if (body == null) {
+        showPmsSnack(
+          context,
+          'Billing details missing. Open edit, pick billing company, save, then send again.',
+          error: true,
+        );
+        await context.push<bool>('/procurement/po/${widget.id}/edit?intent=send');
+        if (mounted) _load();
+        return;
+      }
+      await context.read<AppServices>().po.update(widget.id, body);
+      if (!mounted) return;
+      await showSavedConfirmation(context, 'Purchase order sent for approval');
+      await _load();
+      if (mounted) {
+        showPmsSnack(
+          context,
+          'Pending order approval — an approver can approve from this screen.',
+        );
+      }
+    } on ApiException catch (e) {
+      if (mounted) showPmsSnack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _sendingForApproval = false);
     }
   }
 
@@ -1734,17 +1887,19 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
     final canReject = canPoRoReject(context, doc);
     final canRevise = doc?['_canRevise'] != false && normStatus.isNotEmpty && normStatus != 'rejected';
     final canSendForApproval = _poCanSendForApproval(status, reviseScreen: false);
+    final canLinkDmr =
+        normStatus == 'approved' &&
+        doc?['_createDmrAllowed'] == true &&
+        canCreateDmrFromPo(context);
+    final hasVendorPoFile = (doc?['po_files']?.toString().trim().isNotEmpty == true);
     return Scaffold(
       appBar: ModernAppBar(
         title: 'Purchase order',
         actions: [
           if (canSendForApproval)
             TextButton(
-              onPressed: () async {
-                final updated = await context.push<bool>('/procurement/po/${widget.id}/edit');
-                if (updated == true && mounted) _load();
-              },
-              child: const Text('Send for approval'),
+              onPressed: _sendingForApproval ? null : _sendForApproval,
+              child: Text(_sendingForApproval ? 'Sending…' : 'Send for approval'),
             ),
           IconButton(
             tooltip: 'Edit',
@@ -1788,14 +1943,17 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
                       children: [
                         if (canSendForApproval)
                           FilledButton.icon(
-                            onPressed: () async {
-                              final updated = await context.push<bool>(
-                                '/procurement/po/${widget.id}/edit',
-                              );
-                              if (updated == true && mounted) _load();
-                            },
-                            icon: const Icon(Icons.send_outlined),
-                            label: const Text('Send for approval'),
+                            onPressed: _sendingForApproval ? null : _sendForApproval,
+                            icon: _sendingForApproval
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.send_outlined),
+                            label: Text(
+                              _sendingForApproval ? 'Sending…' : 'Send for approval',
+                            ),
                           ),
                         if (canApprove)
                           FilledButton(onPressed: _approve, child: const Text('Approve')),
@@ -1811,8 +1969,38 @@ class _PoDetailScreenState extends State<PoDetailScreen> {
                           ),
                         if (canReject)
                           OutlinedButton(onPressed: _reject, child: const Text('Reject')),
+                        if (canLinkDmr)
+                          FilledButton.icon(
+                            onPressed: _linkingDmr ? null : () => _linkPoToDmr(),
+                            icon: _linkingDmr
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.local_shipping_outlined),
+                            label: Text(
+                              _linkingDmr ? 'Linking…' : 'Prepare for Create DMR',
+                            ),
+                          ),
+                        if (normStatus == 'approved' && !hasVendorPoFile)
+                          OutlinedButton.icon(
+                            onPressed: _docsBusy ? null : _uploadVendorPoFile,
+                            icon: const Icon(Icons.upload_file_outlined),
+                            label: const Text('Upload vendor PO'),
+                          ),
                       ],
                     ),
+                    if (canLinkDmr) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Create DMR does not list purchase orders until you link them here '
+                        '(same as web Create DMR).',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: AppTheme.muted,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
     );
@@ -1926,10 +2114,16 @@ class _PoVendorEdit {
 }
 
 class PoFormScreen extends StatefulWidget {
-  const PoFormScreen({super.key, required this.id, this.revise = false});
+  const PoFormScreen({
+    super.key,
+    required this.id,
+    this.revise = false,
+    this.sendForApprovalIntent = false,
+  });
 
   final String id;
   final bool revise;
+  final bool sendForApprovalIntent;
 
   @override
   State<PoFormScreen> createState() => _PoFormScreenState();
@@ -2070,15 +2264,36 @@ class _PoFormScreenState extends State<PoFormScreen> {
     setState(() => _saving = true);
     try {
       final api = context.read<AppServices>().po;
-      await api.update(widget.id, {
-        'po_number': _poNumber.text.trim(),
-        if (_billingId != null) 'billing_address_id': _billingId,
-        if (_start != null) 'poStartDate': _start!.toIso8601String(),
-        if (_due != null) 'due_date': _due!.toIso8601String(),
-        'terms_condition': _terms.text,
-        'revision_remarks': _revisionRemarks.text.trim(),
-        if (sendForApproval) 'status': 'approval_pending',
-      });
+      if (sendForApproval) {
+        final body = poSendForApprovalUpdateBody(
+          doc: _doc,
+          companies: _companies,
+          poNumberOverride: _poNumber.text.trim(),
+          billingIdOverride: _billingId,
+          startOverride: _start,
+          dueOverride: _due,
+          termsOverride: _terms.text,
+          revisionRemarksOverride: _revisionRemarks.text.trim(),
+        );
+        if (body == null) {
+          showPmsSnack(
+            context,
+            'PO number, billing company, dates, and billing details are all required.',
+            error: true,
+          );
+          return;
+        }
+        await api.update(widget.id, body);
+      } else {
+        await api.update(widget.id, {
+          'po_number': _poNumber.text.trim(),
+          if (_billingId != null) 'billing_address_id': _billingId,
+          if (_start != null) 'poStartDate': _start!.toIso8601String(),
+          if (_due != null) 'due_date': _due!.toIso8601String(),
+          'terms_condition': _terms.text,
+          'revision_remarks': _revisionRemarks.text.trim(),
+        });
+      }
       // Revise API marks PO as `revised`; only run on the dedicated revise screen, not on header save.
       if (!sendForApproval && widget.revise && _canRevise) {
         final vendors = _vendors.map((row) => row.toPayload()).whereType<Map<String, dynamic>>().toList();
@@ -2100,7 +2315,12 @@ class _PoFormScreenState extends State<PoFormScreen> {
                 ? 'Purchase order revised'
                 : 'Purchase order updated',
       );
-      if (mounted) context.pop(true);
+      if (!mounted) return;
+      if (sendForApproval) {
+        goPoDetailAfterSubmit(context, widget.id);
+      } else {
+        leaveProcurementFlow(context, fallbackRoute: '/procurement/po/${widget.id}');
+      }
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
     } finally {
@@ -2124,6 +2344,21 @@ class _PoFormScreenState extends State<PoFormScreen> {
               : ListView(
                   padding: AppTheme.formPadding,
                   children: [
+                    if (widget.sendForApprovalIntent)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.brand.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppTheme.brand.withValues(alpha: 0.25)),
+                          ),
+                          child: const Text(
+                            'Fill PO number, billing company, and dates, then tap Send for approval below — not only Update.',
+                          ),
+                        ),
+                      ),
                     _PreviousPoCard(doc: _doc),
                     const SizedBox(height: 16),
                     const Text('Update', style: TextStyle(fontWeight: FontWeight.w700)),

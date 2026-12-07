@@ -219,6 +219,17 @@ String formatModuleLabel(String module) {
       .join(' ');
 }
 
+/// Defers controller disposal until a modal sheet route has fully closed.
+void deferDisposeSheetControllers(
+  ModalRoute<dynamic>? sheetRoute,
+  void Function() dispose,
+) {
+  final close = sheetRoute?.completed ?? Future<void>.value();
+  close.whenComplete(() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => dispose());
+  });
+}
+
 Widget settingsPaginationRow({
   required int page,
   required int totalPages,

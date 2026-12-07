@@ -24,6 +24,10 @@ class ApiConfig {
   /// Canonical live backend (same as React production).
   static const String liveApiBaseUrl = 'https://api.bldtrack.ai';
 
+  /// Windows emulator: host forwards to [liveApiBaseUrl] when the AVD has no internet.
+  /// Run `node scripts/dev_api_proxy.js` and `adb reverse tcp:8787 tcp:8787`.
+  static const String liveApiEmulatorProxy = 'http://127.0.0.1:8787';
+
   /// Android emulator → host: `10.0.2.2` (macOS/Linux). Release builds stay on live.
   static const String localEmulatorApiBaseUrl = 'http://10.0.2.2:5000';
 
@@ -55,11 +59,11 @@ class ApiConfig {
       return _resolvedBaseUrl!;
     }
     if (_envApiBaseUrl.isNotEmpty) return _envApiBaseUrl;
-    if (kDebugMode && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      if (!kIsWeb && Platform.isWindows) {
-        return localAndroidAdbReverseBaseUrl;
-      }
-      return localEmulatorApiBaseUrl;
+    if (kDebugMode &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        Platform.isWindows) {
+      return liveApiEmulatorProxy;
     }
     return liveApiBaseUrl;
   }

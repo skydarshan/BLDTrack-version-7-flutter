@@ -107,10 +107,13 @@ class _SitesScreenState extends State<SitesScreen> {
     var address = addressFrom(row?['address']);
     final fieldErrors = FieldErrors();
 
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
         return Padding(
@@ -175,12 +178,8 @@ class _SitesScreenState extends State<SitesScreen> {
                       } else {
                         await api.create(payload);
                       }
-                      if (!context.mounted) return;
-                      await showSavedConfirmation(
-                        context,
-                        isEdit ? 'Site updated' : 'Site created',
-                      );
-                      if (ctx.mounted) Navigator.pop(ctx, true);
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx, true);
                     } on ApiException catch (e) {
                       if (!context.mounted) return;
                       setLocal(() {
@@ -202,10 +201,15 @@ class _SitesScreenState extends State<SitesScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    locationCtrl.dispose();
-    codeCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      locationCtrl.dispose();
+      codeCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(context, isEdit ? 'Site updated' : 'Site created');
+      _load();
+    }
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {

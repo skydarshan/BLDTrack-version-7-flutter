@@ -160,124 +160,28 @@ class _MasterCrudScreenState extends State<MasterCrudScreen> {
       return;
     }
 
-    final controllers = {
-      for (final f in widget.fields) f.key: TextEditingController(),
-    };
-    final extras = <String, dynamic>{};
-    if (row != null) {
-      if (widget.hydrate != null) {
-        widget.hydrate!(row, controllers, extras);
-      } else {
-        for (final f in widget.fields) {
-          final v = row[f.key];
-          controllers[f.key]!.text = v?.toString() ?? '';
-        }
-      }
-    }
-
-    final fieldErrors = <String, String>{};
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setLocal) {
-            return Padding(
-              padding: AppTheme.sheetPadding(ctx),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      isEdit ? 'Edit ${widget.title}' : 'Add ${widget.title}',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    for (final f in widget.fields) ...[
-                      TextFormField(
-                        controller: controllers[f.key],
-                        keyboardType: f.keyboardType,
-                        maxLines: f.maxLines,
-                        obscureText: f.obscure,
-                        decoration: InputDecoration(
-                          labelText: f.required ? '${f.label} *' : f.label,
-                          errorText: fieldErrors[f.key],
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    if (widget.extraFormBuilder != null)
-                      widget.extraFormBuilder!(
-                        context,
-                        controllers,
-                        extras,
-                        setLocal,
-                      ),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: () async {
-                        fieldErrors.clear();
-                        for (final f in widget.fields) {
-                          final text = controllers[f.key]!.text.trim();
-                          if (f.required && text.isEmpty) {
-                            fieldErrors[f.key] = '${f.label} is required';
-                          } else if (['location_name', 'activity_name'].contains(f.key) &&
-                              text.length < 2) {
-                            fieldErrors[f.key] = '${f.label} must be at least 2 characters';
-                          }
-                        }
-                        if (fieldErrors.isNotEmpty) {
-                          setLocal(() {});
-                          showPmsSnack(context, fieldErrors.values.first, error: true);
-                          return;
-                        }
-                        final payload = widget.buildPayload != null
-                            ? widget.buildPayload!(controllers, extras)
-                            : {
-                                for (final f in widget.fields)
-                                  f.key: controllers[f.key]!.text.trim(),
-                              };
-                        try {
-                          if (isEdit) {
-                            await widget.api.update(idOf(row)!, payload);
-                          } else {
-                            await widget.api.create(payload);
-                          }
-                          if (!context.mounted) return;
-                          await showSavedConfirmation(
-                            context,
-                            isEdit ? '${widget.title} updated' : '${widget.title} created',
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
-                        } on ApiException catch (e) {
-                          if (!context.mounted) return;
-                          setLocal(() {
-                            fieldErrors
-                              ..clear()
-                              ..addAll(apiFieldErrors(e));
-                          });
-                          showPmsSnack(context, formatApiErrorSummary(e), error: true);
-                        }
-                      },
-                      child: Text(isEdit ? 'Save' : 'Create'),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+      useRootNavigator: true,
+      builder: (ctx) => _MasterFormSheet(
+        title: widget.title,
+        isEdit: isEdit,
+        row: row,
+        fields: widget.fields,
+        api: widget.api,
+        buildPayload: widget.buildPayload,
+        hydrate: widget.hydrate,
+        extraFormBuilder: widget.extraFormBuilder,
+      ),
     );
-
-    for (final c in controllers.values) {
-      c.dispose();
+    if (saved == true && mounted) {
+      showPmsSnack(
+        context,
+        isEdit ? '${widget.title} updated' : '${widget.title} created',
+      );
+      _load();
     }
-    if (saved == true) _load();
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {
@@ -444,6 +348,154 @@ class _MasterCrudScreenState extends State<MasterCrudScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Bottom sheet form; owns [TextEditingController]s so dispose matches the route.
+class _MasterFormSheet extends StatefulWidget {
+  const _MasterFormSheet({
+    required this.title,
+    required this.isEdit,
+    required this.row,
+    required this.fields,
+    required this.api,
+    this.buildPayload,
+    this.hydrate,
+    this.extraFormBuilder,
+  });
+
+  final String title;
+  final bool isEdit;
+  final Map<String, dynamic>? row;
+  final List<MasterFieldDef> fields;
+  final MasterResourceApi api;
+  final MasterPayloadBuilder? buildPayload;
+  final MasterHydrate? hydrate;
+  final MasterFieldBuilder? extraFormBuilder;
+
+  @override
+  State<_MasterFormSheet> createState() => _MasterFormSheetState();
+}
+
+class _MasterFormSheetState extends State<_MasterFormSheet> {
+  late final Map<String, TextEditingController> _controllers;
+  final _extras = <String, dynamic>{};
+  final _fieldErrors = <String, String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = {
+      for (final f in widget.fields) f.key: TextEditingController(),
+    };
+    final row = widget.row;
+    if (row != null) {
+      if (widget.hydrate != null) {
+        widget.hydrate!(row, _controllers, _extras);
+      } else {
+        for (final f in widget.fields) {
+          final v = row[f.key];
+          _controllers[f.key]!.text = v?.toString() ?? '';
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    _fieldErrors.clear();
+    for (final f in widget.fields) {
+      final text = _controllers[f.key]!.text.trim();
+      if (f.required && text.isEmpty) {
+        _fieldErrors[f.key] = '${f.label} is required';
+      } else if (['location_name', 'activity_name'].contains(f.key) &&
+          text.length < 2) {
+        _fieldErrors[f.key] = '${f.label} must be at least 2 characters';
+      }
+    }
+    if (_fieldErrors.isNotEmpty) {
+      setState(() {});
+      showPmsSnack(context, _fieldErrors.values.first, error: true);
+      return;
+    }
+    final payload = widget.buildPayload != null
+        ? widget.buildPayload!(_controllers, _extras)
+        : {
+            for (final f in widget.fields)
+              f.key: _controllers[f.key]!.text.trim(),
+          };
+    try {
+      if (widget.isEdit) {
+        await widget.api.update(idOf(widget.row)!, payload);
+      } else {
+        await widget.api.create(payload);
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _fieldErrors
+          ..clear()
+          ..addAll(apiFieldErrors(e));
+      });
+      showPmsSnack(context, formatApiErrorSummary(e), error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: AppTheme.sheetPadding(context),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              widget.isEdit ? 'Edit ${widget.title}' : 'Add ${widget.title}',
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (final f in widget.fields) ...[
+              TextFormField(
+                controller: _controllers[f.key],
+                keyboardType: f.keyboardType,
+                maxLines: f.maxLines,
+                obscureText: f.obscure,
+                decoration: InputDecoration(
+                  labelText: f.required ? '${f.label} *' : f.label,
+                  errorText: _fieldErrors[f.key],
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (widget.extraFormBuilder != null)
+              widget.extraFormBuilder!(
+                context,
+                _controllers,
+                _extras,
+                setState,
+              ),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: _submit,
+              child: Text(widget.isEdit ? 'Save' : 'Create'),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -141,7 +141,10 @@ GoRouter createAppRouter(
           GoRoute(path: '/procurement/po', builder: (_, _) => const PoListScreen()),
           GoRoute(
             path: '/procurement/po/:id/edit',
-            builder: (_, state) => PoFormScreen(id: state.pathParameters['id']!),
+            builder: (_, state) => PoFormScreen(
+              id: state.pathParameters['id']!,
+              sendForApprovalIntent: state.uri.queryParameters['intent'] == 'send',
+            ),
           ),
           GoRoute(
             path: '/procurement/po/:id/revise',
@@ -207,10 +210,6 @@ GoRouter createAppRouter(
           GoRoute(
             path: '/inventory/imr/:id',
             builder: (_, state) => ImrDetailScreen(id: state.pathParameters['id']!),
-          ),
-          GoRoute(
-            path: '/inventory/imr/:id/edit',
-            builder: (_, state) => ImrCreateScreen(recordId: state.pathParameters['id']),
           ),
           GoRoute(path: '/inventory/transfers', builder: (_, _) => const TransferListScreen()),
           GoRoute(path: '/inventory/transfers/new', builder: (_, _) => const TransferCreateScreen()),

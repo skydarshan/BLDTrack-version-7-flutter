@@ -125,10 +125,13 @@ class _SubCategoriesScreenState extends State<SubCategoriesScreen> {
     var optionsLoaded = false;
 
     final fieldErrors = FieldErrors();
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
             if (!optionsLoaded) {
@@ -224,12 +227,8 @@ class _SubCategoriesScreenState extends State<SubCategoriesScreen> {
                           } else {
                             await api.create(payload);
                           }
-                          if (!context.mounted) return;
-                          await showSavedConfirmation(
-                            context,
-                            isEdit ? 'Sub category updated' : 'Sub category created',
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx, true);
                         } on ApiException catch (e) {
                           if (!context.mounted) return;
                           setLocal(() {
@@ -251,9 +250,17 @@ class _SubCategoriesScreenState extends State<SubCategoriesScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    codeCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      codeCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(
+        context,
+        isEdit ? 'Sub category updated' : 'Sub category created',
+      );
+      _load();
+    }
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {

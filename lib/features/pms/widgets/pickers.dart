@@ -18,9 +18,25 @@ bool _optionMatches(OptionItem option, String query) {
   if (option.label.toLowerCase().contains(q)) return true;
   final raw = option.raw;
   if (raw == null) return false;
-  for (final key in ['site_name', 'name', 'code', 'location', 'vendor_name', 'item_name']) {
+  for (final key in [
+    'site_name',
+    'name',
+    'code',
+    'location',
+    'vendor_name',
+    'item_name',
+    'item_code',
+    'item_number',
+  ]) {
     final text = raw[key]?.toString().toLowerCase() ?? '';
     if (text.contains(q)) return true;
+  }
+  final nested = raw['item'];
+  if (nested is Map) {
+    for (final key in ['item_name', 'item_code', 'item_number']) {
+      final text = nested[key]?.toString().toLowerCase() ?? '';
+      if (text.contains(q)) return true;
+    }
   }
   return false;
 }
@@ -70,6 +86,119 @@ Future<OptionItem?> showOptionPicker(
       );
     },
   );
+}
+
+typedef RemoteOptionsLoader = Future<List<OptionItem>> Function(String query);
+
+/// Server-backed picker (search hits the API). Use for large masters like items.
+Future<OptionItem?> showRemoteOptionPicker(
+  BuildContext context, {
+  required String title,
+  required RemoteOptionsLoader loadOptions,
+  String? selected,
+  String emptyMessage = 'No matches',
+}) async {
+  final topInset = MediaQuery.viewPaddingOf(context).top;
+  return showModalBottomSheet<OptionItem>(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => _RemoteOptionPickerSheet(
+      title: title,
+      topInset: topInset,
+      loadOptions: loadOptions,
+      selected: selected,
+      emptyMessage: emptyMessage,
+    ),
+  );
+}
+
+class _RemoteOptionPickerSheet extends StatefulWidget {
+  const _RemoteOptionPickerSheet({
+    required this.title,
+    required this.topInset,
+    required this.loadOptions,
+    required this.emptyMessage,
+    this.selected,
+  });
+
+  final String title;
+  final double topInset;
+  final RemoteOptionsLoader loadOptions;
+  final String? selected;
+  final String emptyMessage;
+
+  @override
+  State<_RemoteOptionPickerSheet> createState() => _RemoteOptionPickerSheetState();
+}
+
+class _RemoteOptionPickerSheetState extends State<_RemoteOptionPickerSheet> {
+  var _query = '';
+  var _loading = true;
+  var _bootstrapped = false;
+  List<OptionItem> _options = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _bootstrapped) return;
+      _bootstrapped = true;
+      _refresh();
+    });
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _loading = true);
+    try {
+      final rows = await widget.loadOptions(_query);
+      if (!mounted) return;
+      setState(() {
+        _options = rows;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _options = const [];
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final empty = _loading
+        ? 'Loading…'
+        : (_query.isEmpty ? widget.emptyMessage : 'No matches');
+    return FittedListSheet(
+      title: widget.title,
+      topInset: widget.topInset,
+      onClose: () => Navigator.pop(context),
+      search: TextField(
+        decoration: const InputDecoration(
+          prefixIcon: Icon(Icons.search),
+          hintText: 'Search…',
+        ),
+        onChanged: (v) {
+          _query = v;
+          _refresh();
+        },
+      ),
+      emptyMessage: empty,
+      itemCount: _loading ? 0 : _options.length,
+      itemBuilder: (context, i) {
+        final o = _options[i];
+        final isSelected = o.value == widget.selected;
+        return ListTile(
+          title: Text(o.label),
+          trailing: isSelected
+              ? Icon(Icons.check_circle_rounded, color: AppTheme.brand)
+              : null,
+          onTap: () => Navigator.pop(context, o),
+        );
+      },
+    );
+  }
 }
 
 Future<List<String>?> showMultiOptionPicker(

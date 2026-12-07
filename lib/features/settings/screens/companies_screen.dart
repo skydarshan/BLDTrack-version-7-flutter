@@ -113,10 +113,13 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
     var address = addressFrom(row?['address']);
     final fieldErrors = FieldErrors();
 
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
         return Padding(
@@ -211,12 +214,8 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
                       } else {
                         await api.create(payload);
                       }
-                      if (!context.mounted) return;
-                      await showSavedConfirmation(
-                        context,
-                        isEdit ? 'Company updated' : 'Company created',
-                      );
-                      if (ctx.mounted) Navigator.pop(ctx, true);
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx, true);
                     } on ApiException catch (e) {
                       if (!context.mounted) return;
                       setLocal(() {
@@ -238,13 +237,21 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    codeCtrl.dispose();
-    contactCtrl.dispose();
-    phoneCtrl.dispose();
-    gstCtrl.dispose();
-    panCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      codeCtrl.dispose();
+      contactCtrl.dispose();
+      phoneCtrl.dispose();
+      gstCtrl.dispose();
+      panCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(
+        context,
+        isEdit ? 'Company updated' : 'Company created',
+      );
+      _load();
+    }
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {

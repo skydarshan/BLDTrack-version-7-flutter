@@ -124,10 +124,13 @@ class _SiteStaffScreenState extends State<SiteStaffScreen> {
     var optionsLoaded = false;
 
     final fieldErrors = FieldErrors();
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
             if (!optionsLoaded) {
@@ -215,12 +218,8 @@ class _SiteStaffScreenState extends State<SiteStaffScreen> {
                           } else {
                             await api.create(payload);
                           }
-                          if (!context.mounted) return;
-                          await showSavedConfirmation(
-                            context,
-                            isEdit ? 'Site staff updated' : 'Site staff created',
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx, true);
                         } on ApiException catch (e) {
                           if (!context.mounted) return;
                           setLocal(() {
@@ -243,12 +242,20 @@ class _SiteStaffScreenState extends State<SiteStaffScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    codeCtrl.dispose();
-    roleCtrl.dispose();
-    phoneCtrl.dispose();
-    emailCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      codeCtrl.dispose();
+      roleCtrl.dispose();
+      phoneCtrl.dispose();
+      emailCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(
+        context,
+        isEdit ? 'Site staff updated' : 'Site staff created',
+      );
+      _load();
+    }
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {

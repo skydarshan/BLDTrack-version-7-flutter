@@ -34,19 +34,32 @@ bool canMaterialIssue(BuildContext context, String action) {
   return perms.isSuperAdmin || perms.can('material-issue', action);
 }
 
+/// After a modal sheet closes, its text fields may still be mounted briefly.
+void _disposeControllersAfterRoute(
+  ModalRoute<dynamic>? route,
+  List<TextEditingController> controllers,
+) {
+  void disposeAll() {
+    for (final controller in controllers) {
+      controller.dispose();
+    }
+  }
+
+  final done = route?.completed ?? Future<void>.value();
+  done.whenComplete(() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => disposeAll());
+  });
+}
+
 bool canIntersiteInventory(BuildContext context, String action) {
   final perms = Permissions(context.read<AuthProvider>().user);
   return perms.isSuperAdmin || perms.can('intersite-inventory', action);
 }
 
-bool canDeleteScrapRecord(Map<String, dynamic>? row) {
-  final status = workflowStatus(row);
-  return status.isNotEmpty && status != 'Closed';
-}
-
-bool canDeleteOpenTransferRecord(Map<String, dynamic>? row) {
-  final status = workflowStatus(row);
-  return status.isEmpty || status == 'Pending' || status == 'Approved';
+/// Matches web inter-site page access (`view` or `create`).
+bool canAccessIntersiteInventory(BuildContext context) {
+  return canIntersiteInventory(context, 'view') ||
+      canIntersiteInventory(context, 'create');
 }
 
 Future<void> shareInventoryFile(
@@ -409,9 +422,12 @@ class _InventoryHomeScreenState extends State<InventoryHomeScreen> {
                               : (row['site_name']?.toString() ?? '');
                           final vendor = vendorNamesOf(row);
                           final ro = row['ro_number']?.toString().trim() ?? '';
+                          final invType =
+                              row['inventoryType']?.toString().trim() ?? '';
                           final subtitle = _view == 'stats'
                               ? [
                                   if (site.isNotEmpty) site,
+                                  if (invType.isNotEmpty) invType,
                                   'In ${firstNonNull(row, ['inventory_in_quantity', 'in_qty', 'qty_in']) ?? '—'} · Remaining ${firstNonNull(row, ['remaining_quantity', 'remaining_qty']) ?? '—'}',
                                 ].join(' · ')
                               : [
@@ -642,30 +658,6 @@ class _ImrListScreenState extends State<ImrListScreen> {
       _page = 1;
     });
     _load();
-  }
-
-  Future<void> _editSlip(String id) async {
-    final updated = await context.push<bool>('/inventory/imr/$id/edit');
-    if (updated == true && mounted) _load();
-  }
-
-  Future<void> _deleteSlip(String id) async {
-    final ok = await confirmAction(
-      context,
-      title: 'Delete issue slip?',
-      message:
-          'Issued quantity will be returned to stock. This cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().inventory.deleteImr(id);
-      if (!mounted) return;
-      showPmsSnack(context, 'Issue slip deleted');
-      _load();
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
   }
 
   Future<void> _openFilters() async {
@@ -1104,14 +1096,6 @@ class _ImrListScreenState extends State<ImrListScreen> {
                             subtitle: Text(
                               subtitle.isEmpty ? 'Issue slip' : subtitle,
                             ),
-                            trailing: _RecordActions(
-                              onEdit: id != null && canMaterialIssue(context, 'create')
-                                  ? () => _editSlip(id)
-                                  : null,
-                              onDelete: id != null && canMaterialIssue(context, 'create')
-                                  ? () => _deleteSlip(id)
-                                  : null,
-                            ),
                             onTap: id == null
                                 ? null
                                 : () async {
@@ -1175,37 +1159,9 @@ class _ImrDetailScreenState extends State<ImrDetailScreen> {
     }
   }
 
-  Future<void> _editSlip() async {
-    final updated = await context.push<bool>('/inventory/imr/${widget.id}/edit');
-    if (!mounted || updated != true) return;
-    _changed = true;
-    _load();
-  }
-
-  Future<void> _deleteSlip() async {
-    final ok = await confirmAction(
-      context,
-      title: 'Delete issue slip?',
-      message:
-          'Issued quantity will be returned to stock. This cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().inventory.deleteImr(widget.id);
-      if (!mounted) return;
-      _changed = true;
-      showPmsSnack(context, 'Issue slip deleted');
-      context.pop(true);
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final doc = _doc;
-    final canManage = canMaterialIssue(context, 'create');
     final items = asMapList(
       doc?['items'] is List ? doc!['items'] as List : const [],
     );
@@ -1218,20 +1174,6 @@ class _ImrDetailScreenState extends State<ImrDetailScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(doc?['issueSlip_number']?.toString() ?? 'Issue slip'),
-          actions: [
-            if (canManage && doc != null)
-              IconButton(
-                tooltip: 'Edit',
-                onPressed: _editSlip,
-                icon: const Icon(Icons.edit_outlined),
-              ),
-            if (canManage && doc != null)
-              IconButton(
-                tooltip: 'Delete',
-                onPressed: _deleteSlip,
-                icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-              ),
-          ],
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
@@ -1277,14 +1219,20 @@ class _ImrDetailScreenState extends State<ImrDetailScreen> {
   }
 }
 
+class _StockPick {
+  const _StockPick({required this.name, required this.qty, required this.row});
+
+  final String name;
+  final num qty;
+  final Map<String, dynamic> row;
+}
+
 class _IssueLine {
   String? itemId;
-  String? originalItemId;
   String itemLabel = '';
   String itemCode = '—';
   String uom = '—';
   num available = 0;
-  num originalQty = 0;
   final qty = TextEditingController();
   final remarks = TextEditingController();
 
@@ -1295,14 +1243,17 @@ class _IssueLine {
 }
 
 class ImrCreateScreen extends StatefulWidget {
-  const ImrCreateScreen({super.key, this.recordId});
-
-  final String? recordId;
-  bool get isEdit => recordId != null && recordId!.isNotEmpty;
+  const ImrCreateScreen({super.key});
 
   @override
   State<ImrCreateScreen> createState() => _ImrCreateScreenState();
 }
+
+const _imrInventoryTypes = [
+  'Project BOQ',
+  'Site Establishment',
+  'Assets',
+];
 
 class _ImrCreateScreenState extends State<ImrCreateScreen> {
   String? _siteId;
@@ -1331,6 +1282,7 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
   List<Map<String, dynamic>> _stock = [];
   bool _saving = false;
   bool _loadingStock = false;
+  bool _stockFailed = false;
   final _fieldErrors = FieldErrors();
   DateTime _issueDate = DateTime.now();
 
@@ -1340,202 +1292,28 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
     _dateCtrl.text = _displayDate(_issueDate);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final s = context.read<SettingsApis>();
-      final sites = await s.sites.listAll({
-        'sortBy': 'site_name',
-        'sortOrder': 'asc',
-      });
-      final staff = await s.siteStaff.listAll({
-        'sortBy': 'name',
-        'sortOrder': 'asc',
-      });
-      final contractors = await s.contractors.listAll({
-        'sortBy': 'name',
-        'sortOrder': 'asc',
-      });
-      final items = await s.items.listAll({
-        'sortBy': 'item_name',
-        'sortOrder': 'asc',
-      });
-      if (!mounted) return;
-      setState(() {
-        _sites = sites;
-        _staff = staff;
-        _contractors = contractors;
-        _catalog = items;
-      });
-      if (widget.isEdit) await _loadExisting();
-    });
-  }
-
-  String _fieldText(Map<String, dynamic>? row, List<String> keys) {
-    if (row == null) return '';
-    for (final key in keys) {
-      final value = row[key]?.toString().trim() ?? '';
-      if (value.isNotEmpty) return value;
-    }
-    return '';
-  }
-
-  Map<String, dynamic>? _rowById(List<Map<String, dynamic>> rows, String? id) {
-    if (id == null) return null;
-    for (final row in rows) {
-      if (idOf(row) == id) return row;
-    }
-    return null;
-  }
-
-  Map<String, dynamic>? _asRow(dynamic value) {
-    if (value is Map) return Map<String, dynamic>.from(value);
-    return null;
-  }
-
-  Future<void> _deleteFromEdit() async {
-    final id = widget.recordId;
-    if (id == null || id.isEmpty) return;
-    if (!canMaterialIssue(context, 'create')) {
-      showPmsSnack(context, 'No permission to delete', error: true);
-      return;
-    }
-    final ok = await confirmAction(
-      context,
-      title: 'Delete issue slip?',
-      message:
-          'Issued quantity will be returned to stock. This cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().inventory.deleteImr(id);
-      if (!mounted) return;
-      showPmsSnack(context, 'Issue slip deleted');
-      context.pop(true);
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
-  }
-
-  Future<void> _loadExisting() async {
-    try {
-      final doc = await context.read<AppServices>().inventory.getImr(
-        widget.recordId!,
-      );
-      if (!mounted) return;
-      final previous = List<_IssueLine>.from(_lines);
-      final next = <_IssueLine>[];
-      for (final raw in asMapList(
-        doc['items'] is List ? doc['items'] as List : const [],
-      )) {
-        final line = _IssueLine();
-        final itemRef = _asRow(raw['item_id']);
-        line.itemId = idOf(raw['item_id']);
-        line.originalItemId = line.itemId;
-        line.itemLabel = itemLabel(raw, fallback: 'Item');
-        final nestedCode = _fieldText(itemRef, ['item_code']);
-        final rawCode = raw['item_code']?.toString().trim() ?? '';
-        line.itemCode = rawCode.isNotEmpty
-            ? rawCode
-            : (nestedCode.isEmpty ? '—' : nestedCode);
-        line.uom = labelOf(raw['uom'] ?? itemRef?['uom'], fallback: '—');
-        final catalog = _catalogById(line.itemId);
-        if (catalog != null) {
-          final name = _fieldText(catalog, ['item_name']);
-          if (name.isNotEmpty &&
-              (line.itemLabel.isEmpty ||
-                  line.itemLabel == 'Item' ||
-                  looksLikeObjectId(line.itemLabel))) {
-            line.itemLabel = name;
-          }
-          final code = _fieldText(catalog, ['item_code']);
-          if (code.isNotEmpty &&
-              (line.itemCode.isEmpty || line.itemCode == '—'))
-            line.itemCode = code;
-          final uom = labelOf(catalog['uom'], fallback: '');
-          if (uom.isNotEmpty &&
-              uom != '—' &&
-              (line.uom.isEmpty || line.uom == '—'))
-            line.uom = uom;
+      try {
+        final results = await Future.wait([
+          s.sites.listAll({'sortBy': 'site_name', 'sortOrder': 'asc'}),
+          s.siteStaff.listAll({'sortBy': 'name', 'sortOrder': 'asc'}),
+          s.contractors.listAll({'sortBy': 'name', 'sortOrder': 'asc'}),
+          s.items.listAll({'sortBy': 'item_name', 'sortOrder': 'asc'}),
+        ]);
+        if (!mounted) return;
+        setState(() {
+          _sites = results[0];
+          _staff = results[1];
+          _contractors = results[2];
+          _catalog = results[3];
+        });
+      } on ApiException catch (e) {
+        if (mounted) showPmsSnack(context, e.message, error: true);
+      } catch (_) {
+        if (mounted) {
+          showPmsSnack(context, 'Could not load issue slip form', error: true);
         }
-        final qty = asNum(raw['issued_Qty']) ?? 0;
-        line.originalQty = qty;
-        line.qty.text = qty == qty.roundToDouble()
-            ? qty.toInt().toString()
-            : qty.toString();
-        line.remarks.text = raw['remarks']?.toString() ?? '';
-        next.add(line);
       }
-      final parsed = DateTime.tryParse(doc['issue_Date']?.toString() ?? '');
-      setState(() {
-        final siteId = idOf(doc['site_id']);
-        final siteName = _fieldText(
-          _rowById(_sites, siteId) ?? _asRow(doc['site_id']),
-          ['site_name'],
-        );
-        _siteId = siteId;
-        _siteLabel = siteName.isEmpty ? labelOf(doc['site_id']) : siteName;
-        _type = doc['type']?.toString().isNotEmpty == true
-            ? doc['type'].toString()
-            : _type;
-        _inventoryType = doc['inventoryType']?.toString().isNotEmpty == true
-            ? doc['inventoryType'].toString()
-            : _inventoryType;
-        final authId = idOf(doc['authorizedBy']);
-        final staff = _rowById(_staff, authId) ?? _asRow(doc['authorizedBy']);
-        final authName = _fieldText(staff, ['name']);
-        _authorizedBy = authId;
-        _authLabel = authName.isEmpty ? labelOf(doc['authorizedBy']) : authName;
-        _staffName = _authLabel == '—' || _authLabel.isEmpty ? '—' : _authLabel;
-        final empId = _fieldText(staff, ['employeeCode', 'employee_code']);
-        _empId = empId.isEmpty ? '—' : empId;
-        final role = _fieldText(staff, ['role', 'designation']);
-        _staffRole = role.isEmpty ? '—' : role;
-        final recvId = idOf(doc['receivedBy']);
-        final contractor =
-            _rowById(_contractors, recvId) ?? _asRow(doc['receivedBy']);
-        final contractorName = _fieldText(contractor, [
-          'name',
-          'contractor_name',
-        ]);
-        _receivedBy = recvId;
-        _contractorName = contractorName.isEmpty
-            ? labelOf(doc['receivedBy'])
-            : contractorName;
-        final contact = _fieldText(contractor, [
-          'contact_person',
-          'contactPerson',
-        ]);
-        _contactPerson = contact.isEmpty ? '—' : contact;
-        final code = _fieldText(contractor, ['code', 'contractor_code']);
-        _contractorCode = code.isEmpty ? '—' : code;
-        _recvName.text = doc['receivedByName']?.toString() ?? '';
-        _wo.text = doc['wo_number']?.toString() ?? '';
-        _slip = doc['issueSlip_number']?.toString() ?? '';
-        _slipCtrl.text = _slip;
-        if (parsed != null) {
-          _issueDate = parsed;
-          _dateCtrl.text = _displayDate(parsed);
-        }
-        _lines
-          ..clear()
-          ..addAll(next.isEmpty ? [_IssueLine()] : next);
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        for (final line in previous) {
-          line.dispose();
-        }
-      });
-      await _reloadStock();
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
-  }
-
-  num _issuedCredit(String? itemId) {
-    if (!widget.isEdit || itemId == null || itemId.isEmpty) return 0;
-    num credit = 0;
-    for (final line in _lines) {
-      if (line.originalItemId == itemId) credit += line.originalQty;
-    }
-    return credit;
+    });
   }
 
   @override
@@ -1554,12 +1332,6 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
     final dd = d.day.toString().padLeft(2, '0');
     final mm = d.month.toString().padLeft(2, '0');
     return '$dd-$mm-${d.year}';
-  }
-
-  String get _issueDateIso {
-    final mm = _issueDate.month.toString().padLeft(2, '0');
-    final dd = _issueDate.day.toString().padLeft(2, '0');
-    return '${_issueDate.year}-$mm-$dd';
   }
 
   bool _coversSite(Map<String, dynamic> row, String siteId) {
@@ -1628,25 +1400,134 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
     return null;
   }
 
-  num _availableFor(String? itemId) {
-    if (itemId == null) return 0;
-    for (final row in _stock) {
-      final id = mongoId(row['item_id']) ?? mongoId(row['item']);
-      if (id == itemId) return asNum(row['availableStock']) ?? 0;
-    }
-    return 0;
+  String _stockRowInventoryType(Map<String, dynamic> row) =>
+      row['inventoryType']?.toString() ?? _inventoryType;
+
+  String _stockPickerValue(String itemId, String inventoryType) =>
+      '$itemId::$inventoryType';
+
+  String? _itemIdFromPickerValue(String? value) {
+    if (value == null || value.isEmpty) return null;
+    final sep = value.indexOf('::');
+    if (sep < 0) return value;
+    return value.substring(0, sep);
   }
 
-  void _applyItem(int index, OptionItem picked) {
-    final line = _lines[index];
-    final item = picked.raw ?? _catalogById(picked.value);
-    line.itemId = picked.value;
-    line.itemLabel = picked.label;
-    line.itemCode = item?['item_code']?.toString().trim().isNotEmpty == true
-        ? item!['item_code'].toString()
-        : '—';
-    line.uom = item == null ? '—' : labelOf(item['uom'], fallback: '—');
-    line.available = _availableFor(picked.value);
+  num _availableFor(String? itemId, {String? inventoryType}) {
+    if (itemId == null) return 0;
+    final type = inventoryType ?? _inventoryType;
+    var total = 0.0;
+    for (final row in _stock) {
+      if (stockRowItemId(row) != itemId) continue;
+      if (_stockRowInventoryType(row) != type) continue;
+      total += coerceAvailableStockQty(row).toDouble();
+    }
+    return total;
+  }
+
+  String _uomFor(String? itemId) {
+    if (itemId == null) return '—';
+    for (final row in _stock) {
+      if (stockRowItemId(row) != itemId) continue;
+      final nested = row['item'];
+      if (nested is Map) {
+        final label = labelOf(nested['uom'], fallback: '');
+        if (label.isNotEmpty) return label;
+      }
+    }
+    final item = _catalogById(itemId);
+    if (item == null) return '—';
+    final label = labelOf(item['uom'], fallback: '');
+    return label.isEmpty ? '—' : label;
+  }
+
+  void _resetLines() {
+    for (final line in _lines) {
+      line.dispose();
+    }
+    _lines
+      ..clear()
+      ..add(_IssueLine());
+  }
+
+  List<OptionItem> get _stockOptions {
+    if (_siteId == null) return const [];
+    if (_loadingStock) return const [];
+    if (_stockFailed) {
+      return mapToOptions(
+        _catalog,
+        labelOfRow: (r) => r['item_name']?.toString() ?? labelOf(r),
+      );
+    }
+    final options = <OptionItem>[];
+    for (final row in _stock) {
+      final id = stockRowItemId(row);
+      if (id == null) continue;
+      final invType = _stockRowInventoryType(row);
+      final itemMap = stockRowItemMap(row) ?? _catalogById(id);
+      final name =
+          stockItemDisplayLabel(itemMap, fallback: labelOf(itemMap ?? const {}));
+      final qty = coerceAvailableStockQty(row);
+      if (qty <= 0) continue;
+      options.add(
+        OptionItem(
+          value: _stockPickerValue(id, invType),
+          label: '[$invType] $name · avail ${_qtyLabel(qty)}',
+          raw: row,
+        ),
+      );
+    }
+    options.sort((a, b) => a.label.compareTo(b.label));
+    return options;
+  }
+
+  Future<void> _pickItem(int index) async {
+    if (_siteId == null) {
+      showPmsSnack(context, 'Select site / project first', error: true);
+      return;
+    }
+    if (_loadingStock) {
+      showPmsSnack(context, 'Loading available stock…', error: true);
+      return;
+    }
+    final picked = await showOptionPicker(
+      context,
+      title: 'Select item',
+      options: _stockOptions,
+      selected: _lines[index].itemId == null
+          ? null
+          : _stockPickerValue(_lines[index].itemId!, _inventoryType),
+      emptyMessage: _stockFailed
+          ? 'No items in master list'
+          : 'No stock at this site. Receive material via DMR / Inventory In first.',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      final line = _lines[index];
+      final row = picked.raw;
+      final itemId = row != null ? stockRowItemId(row) : _itemIdFromPickerValue(picked.value);
+      if (itemId == null) return;
+      final invType = row != null ? _stockRowInventoryType(row) : _inventoryType;
+      _inventoryType = invType;
+      final nested = row?['item'];
+      final Map<String, dynamic>? itemMap = nested is Map
+          ? Map<String, dynamic>.from(nested)
+          : (row ?? _catalogById(itemId));
+      line.itemId = itemId;
+      final label = picked.label;
+      final bracketEnd = label.indexOf('] ');
+      final nameStart = bracketEnd >= 0 ? bracketEnd + 2 : 0;
+      final availSep = label.indexOf(' · avail ', nameStart);
+      line.itemLabel = availSep >= 0
+          ? label.substring(nameStart, availSep)
+          : label.substring(nameStart);
+      line.itemCode =
+          itemMap != null && itemMap['item_code']?.toString().trim().isNotEmpty == true
+          ? itemMap['item_code'].toString()
+          : '—';
+      line.uom = _uomFor(itemId);
+      line.available = _availableFor(itemId, inventoryType: invType);
+    });
   }
 
   Future<void> _loadSlip(String siteId, String siteCode) async {
@@ -1690,31 +1571,78 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
 
   Future<void> _reloadStock() async {
     if (_siteId == null) {
-      setState(() => _stock = []);
+      setState(() {
+        _stock = [];
+        _stockFailed = false;
+      });
       return;
     }
-    setState(() => _loadingStock = true);
+    setState(() {
+      _loadingStock = true;
+      _stockFailed = false;
+    });
     try {
-      final rows = await context.read<AppServices>().inventory.availableStock({
-        'site_id': _siteId,
-        'inventoryType': _inventoryType,
-      });
+      final inv = context.read<AppServices>().inventory;
+      final batches = await Future.wait([
+        for (final type in _imrInventoryTypes)
+          inv.availableStock({
+            'site_id': _siteId,
+            'inventoryType': type,
+          }),
+      ]);
+      final merged = <Map<String, dynamic>>[];
+      for (var i = 0; i < _imrInventoryTypes.length; i++) {
+        final type = _imrInventoryTypes[i];
+        for (final row in batches[i]) {
+          merged.add({...row, 'inventoryType': type});
+        }
+      }
       if (!mounted) return;
       setState(() {
-        _stock = rows;
+        _stock = merged;
         _loadingStock = false;
+        _stockFailed = false;
         for (final line in _lines) {
           line.available = _availableFor(line.itemId);
+          if (line.itemId != null) line.uom = _uomFor(line.itemId);
         }
       });
+      _hintCatalogItemsWithoutStock();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
         _stock = [];
         _loadingStock = false;
+        _stockFailed = true;
       });
       showPmsSnack(context, e.message, error: true);
     }
+  }
+
+  void _hintCatalogItemsWithoutStock() {
+    if (!mounted || _siteId == null || _stockFailed) return;
+    final stocked = <String>{};
+    for (final row in _stock) {
+      final id = stockRowItemId(row);
+      if (id != null && coerceAvailableStockQty(row) > 0) stocked.add(id);
+    }
+    final missingLabels = <String>[];
+    for (final row in _catalog) {
+      final id = idOf(row);
+      if (id == null || stocked.contains(id)) continue;
+      final code = row['item_code']?.toString().trim() ?? '';
+      final name = row['item_name']?.toString().trim() ?? '';
+      final haystack = '$code $name'.toLowerCase();
+      if (!haystack.contains('qa-m')) continue;
+      missingLabels.add(code.isNotEmpty ? code : name);
+      if (missingLabels.length >= 3) break;
+    }
+    if (missingLabels.isEmpty) return;
+    showPmsSnack(
+      context,
+      '${missingLabels.join(', ')} item master mein hai, par is site par '
+      '"$_inventoryType" stock nahi. Pehle DMR / Inventory In karein, ya Use Type badlein.',
+    );
   }
 
   Future<void> _save() async {
@@ -1749,11 +1677,11 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
       final qty = num.tryParse(line.qty.text.trim());
       if (qty == null || qty <= 0) {
         _fieldErrors.set('qty$i', 'Issued quantity is required');
-      } else if (qty > line.available + _issuedCredit(line.itemId)) {
+      } else if (qty > line.available) {
         final name = line.itemLabel.trim().isEmpty
             ? 'This item'
             : line.itemLabel.trim();
-        final allowed = line.available + _issuedCredit(line.itemId);
+        final allowed = line.available;
         _fieldErrors.set(
           'qty$i',
           '$name: only ${_qtyLabel(allowed)} available',
@@ -1772,7 +1700,7 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
         'issueSlip_number': _slip,
         'type': _type,
         'inventoryType': _inventoryType,
-        'issue_Date': _issueDateIso,
+        'issue_Date': _displayDate(_issueDate),
         'authorizedBy': _authorizedBy,
         'receivedBy': _receivedBy,
         'receivedByName': _recvName.text.trim(),
@@ -1788,17 +1716,10 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
         ],
       };
       final inventory = context.read<AppServices>().inventory;
-      if (widget.isEdit) {
-        await inventory.updateImr(widget.recordId!, payload);
-      } else {
-        await inventory.createImr(payload);
-      }
+      await inventory.createImr(payload);
       if (!mounted) return;
-      await showSavedConfirmation(
-        context,
-        widget.isEdit ? 'Issue slip updated' : 'Issue slip created',
-      );
-      if (mounted) context.pop(widget.isEdit ? true : null);
+      await showSavedConfirmation(context, 'Issue slip created');
+      if (mounted) context.pop();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1913,19 +1834,7 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
     final user = context.watch<AuthProvider>().user;
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          widget.isEdit
-              ? 'Edit issue slip'
-              : 'Materials Requisition / Issue Slip',
-        ),
-        actions: [
-          if (widget.isEdit && canMaterialIssue(context, 'create'))
-            IconButton(
-              tooltip: 'Delete',
-              onPressed: _deleteFromEdit,
-              icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-            ),
-        ],
+        title: const Text('Materials Requisition / Issue Slip'),
       ),
       body: ListView(
         padding: AppTheme.formPadding,
@@ -1961,10 +1870,11 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
                 _contactPerson = '—';
                 _contractorCode = '—';
                 _recvName.clear();
+                _resetLines();
+                _contractorCode = '—';
+                _recvName.clear();
               });
-              if (!widget.isEdit) {
-                await _loadSlip(p.value, _siteCode(p.raw));
-              }
+              await _loadSlip(p.value, _siteCode(p.raw));
               await _reloadStock();
             },
           ),
@@ -2014,10 +1924,22 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
               ),
               DropdownMenuItem(value: 'Assets', child: Text('Assets')),
             ],
-            onChanged: (v) async {
-              setState(() => _inventoryType = v ?? _inventoryType);
-              await _reloadStock();
+            onChanged: (v) {
+              setState(() {
+                _inventoryType = v ?? _inventoryType;
+                for (final line in _lines) {
+                  line.available = _availableFor(line.itemId);
+                }
+              });
             },
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Items in the list include all use types at this site. '
+              'Picking an item sets Use Type automatically.',
+              style: TextStyle(fontSize: 12, color: AppTheme.muted),
+            ),
           ),
           const SizedBox(height: 16),
           for (var i = 0; i < _lines.length; i++) ...[
@@ -2028,21 +1950,9 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
                   label: 'Item Name',
                   required: true,
                   valueLabel: _lines[i].itemLabel,
+                  enabled: _siteId != null && !_loadingStock,
                   errorText: _fieldErrors['items'],
-                  onTap: () async {
-                    final p = await showOptionPicker(
-                      context,
-                      title: 'Select item',
-                      options: mapToOptions(
-                        _catalog,
-                        labelOfRow: (r) =>
-                            r['item_name']?.toString() ?? labelOf(r),
-                      ),
-                      selected: _lines[i].itemId,
-                    );
-                    if (p == null) return;
-                    setState(() => _applyItem(i, p));
-                  },
+                  onTap: () => _pickItem(i),
                 ),
                 const SizedBox(height: 10),
                 Row(
@@ -2268,13 +2178,7 @@ class _ImrCreateScreenState extends State<ImrCreateScreen> {
             alignment: Alignment.centerRight,
             child: FilledButton(
               onPressed: _saving ? null : _save,
-              child: Text(
-                _saving
-                    ? 'Saving…'
-                    : widget.isEdit
-                    ? 'Update issue slip'
-                    : 'Issue Material',
-              ),
+              child: Text(_saving ? 'Saving…' : 'Issue Material'),
             ),
           ),
         ],
@@ -2545,37 +2449,32 @@ class _TransferListScreenState extends State<TransferListScreen> {
     return parts.join(' · ');
   }
 
-  bool _canDeleteTransfer(Map<String, dynamic> row) {
-    final value = workflowStatus(row);
-    return value.isEmpty || value == 'Pending' || value == 'Approved';
-  }
-
-  Future<void> _deleteTransfer(Map<String, dynamic> row) async {
-    final id = idOf(row);
-    if (id == null) return;
-    if (!_canDeleteTransfer(row)) {
+  Future<void> _setTransferStatus(String id, String status) async {
+    try {
+      await context.read<AppServices>().inventory.updateTransferStatus(
+        id,
+        status,
+      );
+      if (!mounted) return;
       showPmsSnack(
         context,
-        'Only pending or approved transfers can be deleted',
-        error: true,
+        status == 'Approved' ? 'Transfer approved' : 'Transfer rejected',
       );
-      return;
-    }
-    final ok = await confirmAction(
-      context,
-      title: 'Delete transfer?',
-      message: 'This cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().inventory.deleteTransfer(id);
-      if (!mounted) return;
-      showPmsSnack(context, 'Transfer deleted');
       _load();
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
     }
+  }
+
+  Future<void> _rejectTransfer(String id) async {
+    final ok = await confirmAction(
+      context,
+      title: 'Reject transfer',
+      message: 'This will mark the transfer as rejected.',
+      confirmLabel: 'Reject',
+    );
+    if (!ok || !mounted) return;
+    await _setTransferStatus(id, 'Rejected');
   }
 
   @override
@@ -2607,15 +2506,17 @@ class _TransferListScreenState extends State<TransferListScreen> {
           const PressScale(child: WorkspaceSwitcherButton()),
         ],
       ),
-      floatingActionButton: PressScale(
-        child: FloatingActionButton(
-          onPressed: () async {
-            await context.push('/inventory/transfers/new');
-            if (mounted) _load();
-          },
-          child: const Icon(Icons.add),
-        ),
-      ),
+      floatingActionButton: canIntersiteInventory(context, 'create')
+          ? PressScale(
+              child: FloatingActionButton(
+                onPressed: () async {
+                  await context.push('/inventory/transfers/new');
+                  if (mounted) _load();
+                },
+                child: const Icon(Icons.add),
+              ),
+            )
+          : null,
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2879,13 +2780,31 @@ class _TransferListScreenState extends State<TransferListScreen> {
                                 ].join(' · '),
                               ].join('\n'),
                             ),
-                            trailing: _RecordActions(
-                              onDelete: id != null &&
-                                      canIntersiteInventory(context, 'create') &&
-                                      _canDeleteTransfer(row)
-                                  ? () => _deleteTransfer(row)
-                                  : null,
-                            ),
+                            trailing:
+                                id != null &&
+                                    workflowStatus(row) == 'Pending' &&
+                                    canAccessIntersiteInventory(context)
+                                ? PopupMenuButton<String>(
+                                    tooltip: 'Actions',
+                                    onSelected: (action) async {
+                                      if (action == 'approve') {
+                                        await _setTransferStatus(id, 'Approved');
+                                      } else if (action == 'reject') {
+                                        await _rejectTransfer(id);
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'approve',
+                                        child: Text('Approve'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'reject',
+                                        child: Text('Reject'),
+                                      ),
+                                    ],
+                                  )
+                                : null,
                             onTap: () async {
                               if (id == null) return;
                               final changed = await context.push<bool>(
@@ -2964,7 +2883,29 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
       );
       if (!mounted) return;
       _changed = true;
-      showPmsSnack(context, 'Approved');
+      showPmsSnack(context, 'Transfer approved');
+      _load();
+    } on ApiException catch (e) {
+      if (mounted) showPmsSnack(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _reject() async {
+    final ok = await confirmAction(
+      context,
+      title: 'Reject transfer',
+      message: 'This will mark the transfer as rejected.',
+      confirmLabel: 'Reject',
+    );
+    if (!ok || !mounted) return;
+    try {
+      await context.read<AppServices>().inventory.updateTransferStatus(
+        widget.id,
+        'Rejected',
+      );
+      if (!mounted) return;
+      _changed = true;
+      showPmsSnack(context, 'Transfer rejected');
       _load();
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
@@ -2974,8 +2915,7 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
   Future<void> _dispatch() async {
     final doc = _doc;
     if (doc == null) return;
-    final current = doc['status']?.toString();
-    if (current != 'Approved') {
+    if (workflowStatus(doc) != 'Approved') {
       showPmsSnack(
         context,
         'Approve the transfer before dispatch',
@@ -2983,185 +2923,424 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
       );
       return;
     }
-    final items = transferDispatchItems(doc);
-    if (items.isEmpty) {
-      showPmsSnack(
-        context,
-        'Cannot dispatch — transfer items are missing',
-        error: true,
-      );
-      return;
-    }
-    final vehicle = await _askVehicle();
-    if (vehicle == null || !mounted) return;
+    final body = await _showDispatchSheet(doc);
+    if (body == null || !mounted) return;
     try {
-      await context.read<AppServices>().inventory.dispatchTransfer(widget.id, {
-        'items': items,
-        'vehicle': vehicle,
-      });
+      await context.read<AppServices>().inventory.dispatchTransfer(
+        widget.id,
+        body,
+      );
       if (!mounted) return;
       _changed = true;
-      showPmsSnack(context, 'Dispatched');
+      showPmsSnack(context, 'Transfer dispatched');
       _load();
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
     }
   }
 
-  Future<Map<String, String>?> _askVehicle() async {
-    final number = TextEditingController();
-    final name = TextEditingController();
-    final contact = TextEditingController();
-    final result = await showModalBottomSheet<Map<String, String>>(
+  Future<Map<String, dynamic>?> _showDispatchSheet(Map<String, dynamic> doc) async {
+    final lines = asMapList(doc['items'] is List ? doc['items'] as List : const []);
+    if (lines.isEmpty) {
+      showPmsSnack(context, 'Cannot dispatch — transfer items are missing', error: true);
+      return null;
+    }
+    final vehicleMap = doc['vehicle'] is Map
+        ? Map<String, dynamic>.from(doc['vehicle'] as Map)
+        : <String, dynamic>{};
+    final number = TextEditingController(
+      text: vehicleMap['vehicle_number']?.toString() ?? '',
+    );
+    final name = TextEditingController(
+      text: vehicleMap['driver_name']?.toString() ?? '',
+    );
+    final contact = TextEditingController(
+      text: vehicleMap['driver_contact']?.toString() ?? '',
+    );
+    DateTime? dispatchDate;
+    final qtyCtrls = <TextEditingController>[];
+    final requested = <num>[];
+    final labels = <String>[];
+    final itemIds = <String>[];
+    for (final line in lines) {
+      final itemId = mongoId(line['item_id'] ?? line['item']);
+      if (itemId == null) continue;
+      final req = asNum(line['requested_quantity']) ?? 0;
+      final existing = asNum(line['dispatched_quantity']);
+      final initial = existing != null && existing > 0 ? existing : req;
+      itemIds.add(itemId);
+      labels.add(labelOf(line['item_id'], fallback: 'Item'));
+      requested.add(req);
+      qtyCtrls.add(TextEditingController(text: initial > 0 ? '$initial' : ''));
+    }
+    if (qtyCtrls.isEmpty) {
+      _disposeControllersAfterRoute(null, [number, name, contact]);
+      showPmsSnack(context, 'Cannot dispatch — transfer items are missing', error: true);
+      return null;
+    }
+
+    ModalRoute<dynamic>? sheetRoute;
+    final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       builder: (sheetContext) {
-        return Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
-          ),
-          child: SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Dispatch vehicle',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: number,
-                    textCapitalization: TextCapitalization.characters,
-                    decoration: const InputDecoration(
-                      labelText: 'Vehicle number *',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: name,
-                    decoration: const InputDecoration(
-                      labelText: 'Driver name *',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: contact,
-                    keyboardType: TextInputType.phone,
-                    decoration: const InputDecoration(
-                      labelText: 'Driver contact *',
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: () {
-                      if (number.text.trim().isEmpty ||
-                          name.text.trim().isEmpty ||
-                          contact.text.trim().isEmpty) {
-                        showPmsSnack(
-                          sheetContext,
-                          'Vehicle number, driver name, and contact are required',
-                          error: true,
-                        );
-                        return;
-                      }
-                      Navigator.pop(sheetContext, {
-                        'vehicle_number': number.text.trim(),
-                        'driver_name': name.text.trim(),
-                        'driver_contact': contact.text.trim(),
-                      });
-                    },
-                    child: const Text('Dispatch'),
-                  ),
-                ],
+        sheetRoute = ModalRoute.of(sheetContext);
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
               ),
-            ),
-          ),
+              child: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Dispatch ${doc['transfer_number'] ?? 'transfer'}',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Dispatched qty cannot exceed requested.',
+                        style: TextStyle(color: AppTheme.muted, fontSize: 12),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: number,
+                        textCapitalization: TextCapitalization.characters,
+                        decoration: const InputDecoration(
+                          labelText: 'Vehicle number',
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: name,
+                        decoration: const InputDecoration(labelText: 'Driver name'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: contact,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: 'Driver contact',
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: dispatchDate ?? DateTime.now(),
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime.now().add(const Duration(days: 365)),
+                          );
+                          if (picked == null) return;
+                          setSheet(() => dispatchDate = picked);
+                        },
+                        icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                        label: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            dispatchDate == null
+                                ? 'Dispatch date (optional)'
+                                : formatDate(dispatchDate!.toIso8601String()),
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 24),
+                      for (var i = 0; i < qtyCtrls.length; i++) ...[
+                        Text(
+                          labels[i],
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          'Requested: ${requested[i]}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: qtyCtrls[i],
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Dispatched qty',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      FilledButton(
+                        onPressed: () {
+                          final itemsPayload = <Map<String, dynamic>>[];
+                          for (var i = 0; i < qtyCtrls.length; i++) {
+                            final dq = num.tryParse(qtyCtrls[i].text.trim());
+                            if (dq == null || !dq.isFinite || dq <= 0) {
+                              continue;
+                            }
+                            if (dq > requested[i]) {
+                              showPmsSnack(
+                                ctx,
+                                'Dispatched quantity cannot exceed requested',
+                                error: true,
+                              );
+                              return;
+                            }
+                            itemsPayload.add({
+                              'item_id': itemIds[i],
+                              'dispatched_quantity': dq,
+                            });
+                          }
+                          if (itemsPayload.isEmpty) {
+                            showPmsSnack(
+                              ctx,
+                              'Enter at least one positive dispatched quantity',
+                              error: true,
+                            );
+                            return;
+                          }
+                          final body = <String, dynamic>{
+                            'items': itemsPayload,
+                            'vehicle': {
+                              'vehicle_number': number.text.trim(),
+                              'driver_name': name.text.trim(),
+                              'driver_contact': contact.text.trim(),
+                            },
+                            'status': 'Dispatched',
+                          };
+                          if (dispatchDate != null) {
+                            body['dispatch_date'] =
+                                dispatchDate!.toIso8601String();
+                          }
+                          Navigator.pop(ctx, body);
+                        },
+                        child: const Text('Confirm dispatch'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         );
       },
     );
-    number.dispose();
-    name.dispose();
-    contact.dispose();
+    _disposeControllersAfterRoute(
+      sheetRoute,
+      [number, name, contact, ...qtyCtrls],
+    );
     return result;
   }
 
   Future<void> _receive() async {
     final doc = _doc;
     if (doc == null) return;
-    final items = transferReceiveItems(doc);
-    if (items.isEmpty) {
-      showPmsSnack(
-        context,
-        'Cannot receive — no dispatched quantity left',
-        error: true,
-      );
-      return;
-    }
+    final body = await _showReceiveSheet(doc);
+    if (body == null || !mounted) return;
     try {
-      await context.read<AppServices>().inventory.receiveTransfer(widget.id, {
-        'items': items,
-      });
+      await context.read<AppServices>().inventory.receiveTransfer(
+        widget.id,
+        body,
+      );
       if (!mounted) return;
       _changed = true;
-      showPmsSnack(context, 'Received');
+      showPmsSnack(context, 'Receipt recorded');
       _load();
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
     }
   }
 
-  Future<void> _deleteOpenTransfer() async {
-    final status = workflowStatus(_doc);
-    if (status.isNotEmpty && status != 'Pending' && status != 'Approved') {
-      showPmsSnack(
-        context,
-        'Only pending or approved transfers can be deleted',
-        error: true,
-      );
-      return;
+  Future<Map<String, dynamic>?> _showReceiveSheet(Map<String, dynamic> doc) async {
+    final lines = asMapList(doc['items'] is List ? doc['items'] as List : const []);
+    final qtyCtrls = <TextEditingController>[];
+    final pending = <num>[];
+    final labels = <String>[];
+    final itemIds = <String>[];
+    for (final line in lines) {
+      final itemId = mongoId(line['item_id'] ?? line['item']);
+      if (itemId == null) continue;
+      final dispatched =
+          asNum(line['dispatched_quantity'] ?? line['requested_quantity']) ?? 0;
+      final already = asNum(line['received_quantity']) ?? 0;
+      final left = dispatched - already;
+      if (left <= 0) continue;
+      itemIds.add(itemId);
+      labels.add(labelOf(line['item_id'], fallback: 'Item'));
+      pending.add(left);
+      qtyCtrls.add(TextEditingController(text: '$left'));
     }
-    final ok = await confirmAction(
-      context,
-      title: 'Delete transfer?',
-      message: 'This cannot be undone.',
-      confirmLabel: 'Delete',
+    if (qtyCtrls.isEmpty) {
+      showPmsSnack(context, 'Nothing pending to receive for this transfer', error: true);
+      return null;
+    }
+    DateTime? receivedDate;
+    ModalRoute<dynamic>? sheetRoute;
+    final result = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        sheetRoute = ModalRoute.of(sheetContext);
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Receive ${doc['transfer_number'] ?? 'transfer'}',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: receivedDate ?? DateTime.now(),
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime.now().add(const Duration(days: 365)),
+                          );
+                          if (picked == null) return;
+                          setSheet(() => receivedDate = picked);
+                        },
+                        icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                        label: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            receivedDate == null
+                                ? 'Received date (optional)'
+                                : formatDate(receivedDate!.toIso8601String()),
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 24),
+                      for (var i = 0; i < qtyCtrls.length; i++) ...[
+                        Text(
+                          labels[i],
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          'Pending: ${pending[i]}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: qtyCtrls[i],
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Receive qty',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      FilledButton(
+                        onPressed: () {
+                          final itemsPayload = <Map<String, dynamic>>[];
+                          for (var i = 0; i < qtyCtrls.length; i++) {
+                            final q = num.tryParse(qtyCtrls[i].text.trim());
+                            if (q == null || !q.isFinite || q <= 0) continue;
+                            if (q > pending[i]) {
+                              showPmsSnack(
+                                ctx,
+                                'Received qty cannot exceed pending (${pending[i]})',
+                                error: true,
+                              );
+                              return;
+                            }
+                            itemsPayload.add({
+                              'item_id': itemIds[i],
+                              'received_quantity': q,
+                            });
+                          }
+                          if (itemsPayload.isEmpty) {
+                            showPmsSnack(
+                              ctx,
+                              'Enter at least one quantity to receive',
+                              error: true,
+                            );
+                            return;
+                          }
+                          final body = <String, dynamic>{'items': itemsPayload};
+                          if (receivedDate != null) {
+                            body['received_date'] = receivedDate!.toIso8601String();
+                          }
+                          Navigator.pop(ctx, body);
+                        },
+                        child: const Text('Confirm receipt'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().inventory.deleteTransfer(widget.id);
-      if (!mounted) return;
-      _changed = true;
-      showPmsSnack(context, 'Transfer deleted');
-      context.pop(true);
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    }
+    _disposeControllersAfterRoute(sheetRoute, qtyCtrls);
+    return result;
   }
 
   @override
   Widget build(BuildContext context) {
     final doc = _doc;
     final status = workflowStatus(doc);
-    final canManage = canIntersiteInventory(context, 'create');
-    final showDeleteActions = canManage && canDeleteOpenTransferRecord(doc);
-    final action = switch (status) {
-      'Pending' => FilledButton(
-        onPressed: _approve,
-        child: const Text('Approve'),
-      ),
-      'Approved' => FilledButton(
-        onPressed: _dispatch,
-        child: const Text('Dispatch'),
-      ),
-      'Dispatched' || 'Partially Received' => OutlinedButton(
-        onPressed: _receive,
-        child: const Text('Receive'),
-      ),
-      _ => null,
-    };
+    final canAct = canAccessIntersiteInventory(context);
+    final workflowActions = <Widget>[];
+    if (canAct && status == 'Pending') {
+      workflowActions.addAll([
+        FilledButton(
+          onPressed: _approve,
+          child: const Text('Approve'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: _reject,
+          child: const Text(
+            'Reject',
+            style: TextStyle(color: AppTheme.danger),
+          ),
+        ),
+      ]);
+    } else if (canAct && status == 'Approved') {
+      workflowActions.add(
+        FilledButton(
+          onPressed: _dispatch,
+          child: const Text('Dispatch'),
+        ),
+      );
+    } else if (canAct &&
+        (status == 'Dispatched' || status == 'Partially Received')) {
+      workflowActions.add(
+        OutlinedButton(
+          onPressed: _receive,
+          child: const Text('Receive'),
+        ),
+      );
+    }
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -3171,14 +3350,6 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(doc?['transfer_number']?.toString() ?? 'Transfer'),
-          actions: [
-            if (showDeleteActions)
-              IconButton(
-                tooltip: 'Delete',
-                onPressed: _deleteOpenTransfer,
-                icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-              ),
-          ],
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
@@ -3220,19 +3391,21 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
                   const Divider(height: 32),
                   NamedItemLines(items: lineItemsOf(doc)),
                   const SizedBox(height: 16),
-                  OutlinedButton.icon(
-                    onPressed: () => shareInventoryFile(
-                      context,
-                      load: () => context
-                          .read<AppServices>()
-                          .inventory
-                          .downloadTransferPdf(widget.id),
-                      filename: '${doc?['transfer_number'] ?? 'transfer'}.pdf',
-                      label: 'Transfer',
+                  if (transferPdfDownloadAllowed(status))
+                    OutlinedButton.icon(
+                      onPressed: () => shareInventoryFile(
+                        context,
+                        load: () => context
+                            .read<AppServices>()
+                            .inventory
+                            .downloadTransferPdf(widget.id),
+                        filename:
+                            '${doc?['transfer_number'] ?? 'transfer'}.pdf',
+                        label: 'Transfer',
+                      ),
+                      icon: const Icon(Icons.picture_as_pdf_outlined),
+                      label: const Text('Download PDF'),
                     ),
-                    icon: const Icon(Icons.picture_as_pdf_outlined),
-                    label: const Text('Download PDF'),
-                  ),
                   const Divider(height: 32),
                   const Text(
                     'History',
@@ -3256,17 +3429,9 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
                               .join(' · '),
                         ),
                       ),
-                  if (action != null) ...[const SizedBox(height: 16), action],
-                  if (showDeleteActions) ...[
+                  if (workflowActions.isNotEmpty) ...[
                     const SizedBox(height: 16),
-                    OutlinedButton.icon(
-                      onPressed: _deleteOpenTransfer,
-                      icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-                      label: const Text(
-                        'Delete transfer',
-                        style: TextStyle(color: AppTheme.danger),
-                      ),
-                    ),
+                    ...workflowActions,
                   ],
                 ],
               ),
@@ -3845,6 +4010,9 @@ class ScrapListScreen extends StatefulWidget {
 }
 
 class _ScrapListScreenState extends State<ScrapListScreen> {
+  static const _statuses = ['', 'Pending', 'Approved', 'Closed', 'Rejected'];
+  static const _types = ['', 'Project BOQ', 'Site Establishment', 'Assets'];
+
   bool _loading = true;
   String? _error;
   List<Map<String, dynamic>> _items = [];
@@ -3852,6 +4020,9 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
   String _search = '';
   String? _siteId;
   String _siteLabel = '';
+  String _status = '';
+  String _inventoryType = '';
+  DateTime? _date;
   List<OptionItem> _sites = const [];
   int _page = 1;
   String _sortBy = 'createdAt';
@@ -3877,48 +4048,13 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
     } catch (_) {}
   }
 
-  bool _hit(dynamic value, String query) {
-    final text = value?.toString().trim().toLowerCase() ?? '';
-    return text.isNotEmpty && !looksLikeObjectId(text) && text.contains(query);
-  }
-
-  bool _matchesScrap(Map<String, dynamic> row) {
-    if (_siteId != null) {
-      final site = row['site_id'] ?? row['site'];
-      final siteId = site is Map ? idOf(site) : site?.toString();
-      if (siteId != _siteId) return false;
-    }
-    final query = _search.trim().toLowerCase();
-    if (query.isEmpty) return true;
-    if (_hit(row['scrap_number'], query) || _hit(row['notes'], query))
-      return true;
-    final site = row['site_id'] ?? row['site'];
-    if (_hit(labelOf(site, fallback: ''), query)) return true;
-    if (site is Map &&
-        (_hit(site['site_name'], query) || _hit(site['code'], query)))
-      return true;
-    final items = row['items'];
-    if (items is List) {
-      for (final item in items) {
-        if (item is! Map) continue;
-        final ref = item['item_id'];
-        if (ref is Map &&
-            (_hit(ref['item_name'], query) ||
-                _hit(ref['item_code'], query) ||
-                _hit(ref['item_number'], query))) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
   Future<void> _load() async {
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
+      final day = isoDateOnly(_date);
       final res = await context.read<AppServices>().inventory.listScrap({
         'page': _page,
         'limit': 20,
@@ -3926,6 +4062,10 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
         'sortOrder': _sortOrder,
         if (_siteId != null) 'site_id': _siteId,
         if (_search.isNotEmpty) 'search': _search,
+        if (_inventoryType.isNotEmpty) 'inventoryType': _inventoryType,
+        if (_status.isNotEmpty) 'status': _status,
+        if (day != null) 'created_from': day,
+        if (day != null) 'created_to': day,
       });
       if (!mounted) return;
       setState(() {
@@ -3967,39 +4107,57 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
     await _load();
   }
 
-  Future<void> _deleteScrap(Map<String, dynamic> row) async {
-    final id = idOf(row);
-    if (id == null) return;
-    if (!canDeleteScrapRecord(row)) {
-      showPmsSnack(
-        context,
-        'Closed scrapes cannot be deleted — stock was already deducted.',
-        error: true,
-      );
-      return;
+  void _applyAndReload(VoidCallback change) {
+    setState(() {
+      change();
+      _page = 1;
+    });
+    _load();
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked == null) return;
+    _applyAndReload(() => _date = picked);
+  }
+
+  Future<void> _approveScrap(String id) async {
+    try {
+      await context.read<AppServices>().inventory.approveScrap(id, {
+        'status': 'Approved',
+        'notes': '',
+      });
+      if (!mounted) return;
+      showPmsSnack(context, 'Scrape approved');
+      _load();
+    } on ApiException catch (e) {
+      if (mounted) showPmsSnack(context, e.message, error: true);
     }
-    if (!canScrapeDisposal(context, 'approval')) {
-      showPmsSnack(context, 'No permission to delete scrap', error: true);
-      return;
-    }
+  }
+
+  Future<void> _rejectScrap(String id) async {
     final ok = await confirmAction(
       context,
-      title: 'Delete scrap?',
-      message: 'This permanently removes the scrape record. This cannot be undone.',
-      confirmLabel: 'Delete',
+      title: 'Reject scrape',
+      message: 'This will mark the scrape as rejected. Continue?',
+      confirmLabel: 'Reject',
     );
     if (!ok || !mounted) return;
     try {
-      await context.read<AppServices>().inventory.deleteScrap(id);
+      await context.read<AppServices>().inventory.approveScrap(id, {
+        'status': 'Rejected',
+        'notes': '',
+      });
       if (!mounted) return;
-      showPmsSnack(context, 'Scrap deleted');
-      await _load();
+      showPmsSnack(context, 'Scrape rejected');
+      _load();
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
-    } catch (_) {
-      if (mounted) {
-        showPmsSnack(context, 'Delete failed. Try again.', error: true);
-      }
     }
   }
 
@@ -4078,20 +4236,81 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
                 ),
                 EntranceItem(
                   index: 1,
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: AppTheme.chipRowPadding,
-                    child: Row(
-                      children: [
-                        PressScale(
-                          child: FilterChip(
-                            label: Text(_siteId == null ? 'Site' : _siteLabel),
-                            selected: _siteId != null,
-                            onSelected: (_) => _pickSite(),
-                          ),
+                  child: Column(
+                    children: [
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: AppTheme.chipRowPadding,
+                        child: Row(
+                          children: [
+                            for (final s in _statuses)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: PressScale(
+                                  child: ChoiceChip(
+                                    label: Text(s.isEmpty ? 'All status' : s),
+                                    selected: _status == s,
+                                    onSelected: (_) =>
+                                        _applyAndReload(() => _status = s),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: Row(
+                          children: [
+                            for (final t in _types)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: PressScale(
+                                  child: ChoiceChip(
+                                    label: Text(
+                                      t.isEmpty ? 'All types' : t,
+                                    ),
+                                    selected: _inventoryType == t,
+                                    onSelected: (_) => _applyAndReload(
+                                      () => _inventoryType = t,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            PressScale(
+                              child: FilterChip(
+                                label: Text(
+                                  _siteId == null ? 'Site' : _siteLabel,
+                                ),
+                                selected: _siteId != null,
+                                onSelected: (_) => _pickSite(),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            PressScale(
+                              child: FilterChip(
+                                label: Text(
+                                  _date == null
+                                      ? 'Date'
+                                      : formatDate(
+                                          _date!.toIso8601String(),
+                                        ),
+                                ),
+                                selected: _date != null,
+                                onSelected: (_) {
+                                  if (_date != null) {
+                                    _applyAndReload(() => _date = null);
+                                  } else {
+                                    _pickDate();
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -4100,7 +4319,8 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
           Expanded(
             child: StaggeredEntrance(
               active: !_loading,
-              replayToken: '$_page|$_search|$_siteId|${_items.length}',
+              replayToken:
+                  '$_page|$_search|$_siteId|$_status|$_inventoryType|${_items.length}',
               maxIndex: 6,
               slide: 16,
               itemMs: 380,
@@ -4180,14 +4400,31 @@ class _ScrapListScreenState extends State<ScrapListScreen> {
                             subtitle: Text(
                               labelOf(row['site_id'] ?? row['site']),
                             ),
-                            trailing: _RecordActions(
-                              onDelete:
-                                  id != null &&
-                                      canDeleteScrapRecord(row) &&
-                                      canScrapeDisposal(context, 'approval')
-                                  ? () => _deleteScrap(row)
-                                  : null,
-                            ),
+                            trailing:
+                                id != null &&
+                                    workflowStatus(row) == 'Pending' &&
+                                    canScrapeDisposal(context, 'approval')
+                                ? PopupMenuButton<String>(
+                                    tooltip: 'Actions',
+                                    onSelected: (action) async {
+                                      if (action == 'approve') {
+                                        await _approveScrap(id);
+                                      } else if (action == 'reject') {
+                                        await _rejectScrap(id);
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'approve',
+                                        child: Text('Approve'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'reject',
+                                        child: Text('Reject'),
+                                      ),
+                                    ],
+                                  )
+                                : null,
                             onTap: id == null
                                 ? null
                                 : () async {
@@ -4251,49 +4488,15 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
     }
   }
 
-  Future<void> _delete() async {
-    if (!canDeleteScrapRecord(_doc)) {
-      showPmsSnack(
-        context,
-        'Closed scrapes cannot be deleted — stock was already deducted.',
-        error: true,
-      );
-      return;
-    }
-    if (!canScrapeDisposal(context, 'approval')) {
-      showPmsSnack(context, 'No permission to delete scrap', error: true);
-      return;
-    }
-    final ok = await confirmAction(
-      context,
-      title: 'Delete scrap?',
-      message: 'This permanently removes the scrape record. This cannot be undone.',
-      confirmLabel: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    try {
-      await context.read<AppServices>().inventory.deleteScrap(widget.id);
-      if (!mounted) return;
-      _changed = true;
-      showPmsSnack(context, 'Scrap deleted');
-      context.pop(true);
-    } on ApiException catch (e) {
-      if (mounted) showPmsSnack(context, e.message, error: true);
-    } catch (_) {
-      if (mounted) {
-        showPmsSnack(context, 'Delete failed. Try again.', error: true);
-      }
-    }
-  }
-
   Future<void> _approve() async {
     try {
       await context.read<AppServices>().inventory.approveScrap(widget.id, {
         'status': 'Approved',
+        'notes': '',
       });
       if (!mounted) return;
       _changed = true;
-      showPmsSnack(context, 'Approved');
+      showPmsSnack(context, 'Scrape approved');
       _load();
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
@@ -4303,19 +4506,20 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
   Future<void> _reject() async {
     final ok = await confirmAction(
       context,
-      title: 'Reject scrap?',
-      message: 'This will mark the scrape as rejected.',
+      title: 'Reject scrape',
+      message: 'This will mark the scrape as rejected. Continue?',
       confirmLabel: 'Reject',
     );
     if (!ok || !mounted) return;
     try {
       await context.read<AppServices>().inventory.approveScrap(widget.id, {
         'status': 'Rejected',
+        'notes': '',
       });
       if (!mounted) return;
       _changed = true;
-      showPmsSnack(context, 'Rejected');
-      _load();
+      showPmsSnack(context, 'Scrape rejected');
+      context.pop(true);
     } on ApiException catch (e) {
       if (mounted) showPmsSnack(context, e.message, error: true);
     }
@@ -4378,8 +4582,6 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
     final status = workflowStatus(doc);
     final notes = doc?['notes']?.toString().trim() ?? '';
     final canApprove = canScrapeDisposal(context, 'approval');
-    final showDelete =
-        canApprove && doc != null && canDeleteScrapRecord(doc);
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -4389,14 +4591,6 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(doc?['scrap_number']?.toString() ?? 'Scrap'),
-          actions: [
-            if (showDelete)
-              IconButton(
-                tooltip: 'Delete',
-                onPressed: _delete,
-                icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-              ),
-          ],
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
@@ -4437,17 +4631,6 @@ class _ScrapDetailScreenState extends State<ScrapDetailScreen> {
                       child: const Text('Close scrap'),
                     ),
                   ],
-                  if (showDelete) ...[
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: _delete,
-                      icon: const Icon(Icons.delete_outline, color: AppTheme.danger),
-                      label: const Text(
-                        'Delete scrap',
-                        style: TextStyle(color: AppTheme.danger),
-                      ),
-                    ),
-                  ],
                 ],
               ),
       ),
@@ -4465,11 +4648,15 @@ class ScrapCreateScreen extends StatefulWidget {
 class _ScrapLine {
   String? itemId;
   String itemLabel = '';
-  final qty = TextEditingController(text: '1');
+  String uom = '—';
+  num available = 0;
+  final qty = TextEditingController();
+  final rate = TextEditingController();
   final remarks = TextEditingController();
 
   void dispose() {
     qty.dispose();
+    rate.dispose();
     remarks.dispose();
   }
 }
@@ -4483,7 +4670,10 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
   final List<_ScrapLine> _lines = [_ScrapLine()];
   List<Map<String, dynamic>> _sites = [];
   List<Map<String, dynamic>> _catalog = [];
+  List<Map<String, dynamic>> _stock = [];
   bool _saving = false;
+  bool _loadingStock = false;
+  bool _stockFailed = false;
   final _fieldErrors = FieldErrors();
 
   @override
@@ -4519,6 +4709,129 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
       if (idOf(row) == id) return row;
     }
     return null;
+  }
+
+  num _availableFor(String? itemId) {
+    if (itemId == null) return 0;
+    for (final row in _stock) {
+      final id = mongoId(row['item_id']) ?? mongoId(row['item']);
+      if (id == itemId) {
+        return asNum(
+              firstNonNull(row, [
+                'availableStock',
+                'available_stock',
+                'remaining_quantity',
+              ]),
+            ) ??
+            0;
+      }
+    }
+    return 0;
+  }
+
+  String _uomFor(String? itemId) {
+    final item = _catalogById(itemId);
+    if (item == null) return '—';
+    final label = labelOf(item['uom'], fallback: '');
+    return label.isEmpty ? '—' : label;
+  }
+
+  Future<void> _reloadStock() async {
+    if (_siteId == null) {
+      setState(() {
+        _stock = [];
+        _stockFailed = false;
+      });
+      return;
+    }
+    setState(() {
+      _loadingStock = true;
+      _stockFailed = false;
+    });
+    try {
+      final rows = await context.read<AppServices>().inventory.availableStock({
+        'site_id': _siteId,
+        'inventoryType': _type,
+      });
+      if (!mounted) return;
+      setState(() {
+        _stock = rows;
+        _loadingStock = false;
+        _stockFailed = false;
+        for (final line in _lines) {
+          line.available = _availableFor(line.itemId);
+          final uom = _uomFor(line.itemId);
+          if (uom != '—') line.uom = uom;
+        }
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _stock = [];
+        _loadingStock = false;
+        _stockFailed = true;
+      });
+      showPmsSnack(context, e.message, error: true);
+    }
+  }
+
+  void _resetLines() {
+    for (final line in _lines) {
+      line.dispose();
+    }
+    _lines
+      ..clear()
+      ..add(_ScrapLine());
+  }
+
+  List<OptionItem> get _stockOptions {
+    if (_stockFailed || (_stock.isEmpty && _siteId == null)) {
+      return mapToOptions(
+        _catalog,
+        labelOfRow: (r) => r['item_name']?.toString() ?? labelOf(r),
+      );
+    }
+    return _stock
+        .map((row) {
+          final item = row['item'];
+          final itemMap = item is Map
+              ? Map<String, dynamic>.from(item)
+              : <String, dynamic>{};
+          final id = mongoId(row['item_id']) ?? mongoId(itemMap) ?? '';
+          final name = itemMap['item_name']?.toString() ?? labelOf(itemMap);
+          final qty =
+              asNum(firstNonNull(row, ['availableStock', 'available_stock'])) ??
+              0;
+          return OptionItem(
+            value: id,
+            label: qty > 0 ? '$name  ·  avail $qty' : name,
+            raw: row,
+          );
+        })
+        .where((o) => o.value.isNotEmpty)
+        .toList();
+  }
+
+  Future<void> _pickItem(int index) async {
+    if (_siteId == null) {
+      showPmsSnack(context, 'Select site first', error: true);
+      return;
+    }
+    final picked = await showOptionPicker(
+      context,
+      title: 'Select item',
+      options: _stockOptions,
+      selected: _lines[index].itemId,
+      emptyMessage: 'Select site and inventory type to load stock',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      final line = _lines[index];
+      line.itemId = picked.value;
+      line.itemLabel = picked.label.split('  ·  ').first;
+      line.uom = _uomFor(picked.value);
+      line.available = _availableFor(picked.value);
+    });
   }
 
   @override
@@ -4564,6 +4877,11 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
       final qty = num.tryParse(line.qty.text.trim());
       if (qty == null || qty <= 0) {
         _fieldErrors.set('qty$i', 'Quantity must be greater than 0');
+      } else if (!_stockFailed && qty > line.available) {
+        _fieldErrors.set(
+          'qty$i',
+          'Cannot exceed available quantity at site (${line.available})',
+        );
       }
     }
     if (used.isEmpty) _fieldErrors.set('items', 'Add at least one item');
@@ -4584,10 +4902,14 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
             {
               'item_id': line.itemId,
               'requested_quantity': num.tryParse(line.qty.text.trim()) ?? 0,
+              'rate': line.rate.text.trim().isEmpty
+                  ? 0
+                  : (num.tryParse(line.rate.text.trim()) ?? 0),
               if (line.remarks.text.trim().isNotEmpty)
                 'remarks': line.remarks.text.trim(),
             },
         ],
+        'status': 'Pending',
       };
       await context.read<AppServices>().inventory.createScrap(payload);
       if (!mounted) return;
@@ -4609,7 +4931,7 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('New scrap')),
+      appBar: AppBar(title: const Text('New scrape request')),
       body: ListView(
               padding: AppTheme.formPadding,
               children: [
@@ -4635,8 +4957,10 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                     setState(() {
                       _siteId = p.value;
                       _siteLabel = p.label;
+                      _resetLines();
                     });
                     await _assignNumber(p.value);
+                    await _reloadStock();
                   },
                 ),
                 const SizedBox(height: 8),
@@ -4666,7 +4990,13 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                     ),
                     DropdownMenuItem(value: 'Assets', child: Text('Assets')),
                   ],
-                  onChanged: (v) => setState(() => _type = v ?? _type),
+                  onChanged: (v) async {
+                    setState(() {
+                      _type = v ?? _type;
+                      _resetLines();
+                    });
+                    await _reloadStock();
+                  },
                 ),
                 const SizedBox(height: 12),
                 TextField(
@@ -4675,6 +5005,19 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                   decoration: const InputDecoration(labelText: 'Notes'),
                 ),
                 const SizedBox(height: 16),
+                if (_siteId == null || _loadingStock)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      _siteId == null
+                          ? 'Select site and inventory type to load available stock.'
+                          : 'Loading stock…',
+                      style: const TextStyle(
+                        color: AppTheme.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
                 if (_fieldErrors['items'] != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -4725,24 +5068,18 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                             required: true,
                             valueLabel: _lines[i].itemLabel,
                             errorText: _fieldErrors['items'],
-                            onTap: () async {
-                              final p = await showOptionPicker(
-                                context,
-                                title: 'Item',
-                                options: mapToOptions(
-                                  _catalog,
-                                  labelOfRow: (r) =>
-                                      r['item_name']?.toString() ?? labelOf(r),
-                                ),
-                                selected: _lines[i].itemId,
-                              );
-                              if (p == null) return;
-                              setState(() {
-                                _lines[i].itemId = p.value;
-                                _lines[i].itemLabel = p.label;
-                              });
-                            },
+                            onTap: () => _pickItem(i),
                           ),
+                          if (_lines[i].itemId != null) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              'UOM: ${_lines[i].uom} · Available: ${_lines[i].available}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.muted,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 12),
                           TextField(
                             controller: _lines[i].qty,
@@ -4750,8 +5087,18 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                               decimal: true,
                             ),
                             decoration: InputDecoration(
-                              labelText: 'Qty',
+                              labelText: 'Qty *',
                               errorText: _fieldErrors['qty$i'],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _lines[i].rate,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Rate',
                             ),
                           ),
                           const SizedBox(height: 12),
@@ -4768,14 +5115,16 @@ class _ScrapCreateScreenState extends State<ScrapCreateScreen> {
                   const SizedBox(height: 8),
                 ],
                 OutlinedButton.icon(
-                  onPressed: () => setState(() => _lines.add(_ScrapLine())),
+                  onPressed: _siteId == null || _loadingStock
+                      ? null
+                      : () => setState(() => _lines.add(_ScrapLine())),
                   icon: const Icon(Icons.add),
-                  label: const Text('Add item'),
+                  label: const Text('Add row'),
                 ),
                 const SizedBox(height: 16),
                 FilledButton(
                   onPressed: _saving ? null : _save,
-                  child: Text(_saving ? 'Saving…' : 'Create scrap'),
+                  child: Text(_saving ? 'Saving…' : 'Submit request'),
                 ),
               ],
             ),
@@ -4799,40 +5148,17 @@ String workflowStatus(Map<String, dynamic>? doc) {
   return raw;
 }
 
-/// List row actions — same edit/delete icons as detail app bars (e.g. RR, DPR).
-class _RecordActions extends StatelessWidget {
-  const _RecordActions({this.onEdit, this.onDelete});
+bool transferPdfDownloadAllowed(String status) {
+  const allowed = {
+    'Approved',
+    'Dispatched',
+    'Partially Received',
+    'Closed',
+  };
+  return allowed.contains(status);
+}
 
-  final VoidCallback? onEdit;
-  final VoidCallback? onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final edit = onEdit;
-    final delete = onDelete;
-    if (edit == null && delete == null) return const SizedBox.shrink();
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (edit != null)
-          IconButton(
-            tooltip: 'Edit',
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-            onPressed: edit,
-            icon: const Icon(Icons.edit_outlined, size: 22),
-          ),
-        if (delete != null)
-          IconButton(
-            tooltip: 'Delete',
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-            onPressed: delete,
-            icon: const Icon(Icons.delete_outline, size: 22, color: AppTheme.danger),
-          ),
-      ],
-    );
-  }
+String displayTransferStatus(String status) {
+  if (status == 'Closed') return 'Fully Received';
+  return status.isEmpty ? '—' : status;
 }

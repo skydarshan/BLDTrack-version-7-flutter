@@ -133,10 +133,13 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
     var optionsLoaded = false;
 
     final fieldErrors = FieldErrors();
+    ModalRoute<dynamic>? sheetRoute;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
           builder: (context, setLocal) {
             if (!optionsLoaded) {
@@ -251,12 +254,8 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
                           } else {
                             await api.create(payload);
                           }
-                          if (!context.mounted) return;
-                          await showSavedConfirmation(
-                            context,
-                            isEdit ? 'Contractor updated' : 'Contractor created',
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx, true);
                         } on ApiException catch (e) {
                           if (!context.mounted) return;
                           setLocal(() {
@@ -278,12 +277,20 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
       },
     );
 
-    nameCtrl.dispose();
-    contactCtrl.dispose();
-    phoneCtrl.dispose();
-    emailCtrl.dispose();
-    locationCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      contactCtrl.dispose();
+      phoneCtrl.dispose();
+      emailCtrl.dispose();
+      locationCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      showPmsSnack(
+        context,
+        isEdit ? 'Contractor updated' : 'Contractor created',
+      );
+      _load();
+    }
   }
 
   Future<void> _importCsv() async {

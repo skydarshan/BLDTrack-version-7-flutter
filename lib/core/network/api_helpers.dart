@@ -73,11 +73,11 @@ Map<String, dynamic> rcStatusPayload(Map<String, dynamic> doc, String status) {
 
 List<Map<String, dynamic>> rcItemsPayload(dynamic items) {
   return asMapList(items is List ? items : const []).map((line) {
-    final itemId = mongoId(line['item_id'] ?? line['item']);
+    final itemId = validMongoId(line['item_id'] ?? line['item']);
     final vendors = asMapList(line['vendors'] is List ? line['vendors'] : const []);
     final brands = line['brandName'];
-    final uom = mongoId(line['uom']);
-    final baseUom = mongoId(line['base_uom']);
+    final uom = validMongoId(line['uom']);
+    final baseUom = validMongoId(line['base_uom']);
     final baseQty = asNum(line['base_qty']);
     return <String, dynamic>{
       if (itemId != null) 'item_id': itemId,
@@ -88,14 +88,14 @@ List<Map<String, dynamic>> rcItemsPayload(dynamic items) {
       'budget': asNum(line['budget']) ?? 0,
       'budget_subtotal': asNum(line['budget_subtotal']) ?? 0,
       'brandName': brands is List
-          ? brands.map(mongoId).whereType<String>().toList()
+          ? brands.map(validMongoId).whereType<String>().toList()
           : <String>[],
       if (uom != null) 'uom': uom,
       if (baseUom != null) 'base_uom': baseUom,
       if (baseQty != null) 'base_qty': baseQty,
       'vendors': vendors
           .map((vendor) {
-            final vendorId = mongoId(vendor['vendor_id'] ?? vendor['vendor']);
+            final vendorId = validMongoId(vendor['vendor_id'] ?? vendor['vendor']);
             return <String, dynamic>{
               if (vendorId != null) 'vendor_id': vendorId,
               'vendor_name': vendor['vendor_name'] ?? '',
@@ -112,7 +112,7 @@ List<Map<String, dynamic>> rcItemsPayload(dynamic items) {
 
 List<Map<String, dynamic>> rcVendorsTotalPayload(dynamic list) {
   return asMapList(list is List ? list : const []).map((vendor) {
-    final vendorId = mongoId(vendor['vendor_id'] ?? vendor['vendor']);
+    final vendorId = validMongoId(vendor['vendor_id'] ?? vendor['vendor']);
     return <String, dynamic>{
       if (vendorId != null) 'vendor_id': vendorId,
       'subtotal': asNum(vendor['subtotal']) ?? 0,
@@ -551,6 +551,62 @@ String? idOf(dynamic value) {
 bool looksLikeObjectId(String? value) {
   if (value == null || value.length != 24) return false;
   return RegExp(r'^[a-fA-F0-9]{24}$').hasMatch(value);
+}
+
+/// Mongo ObjectId string only — skips UOM labels / UUIDs mistaken for ids.
+String? validMongoId(dynamic value) {
+  final id = mongoId(value);
+  if (id == null) return null;
+  return looksLikeObjectId(id) ? id : null;
+}
+
+/// Backend requires quotation files as https:// or s3:// URLs on approve.
+bool isProcurementFileUrl(String? raw) {
+  final q = raw?.trim() ?? '';
+  if (q.isEmpty) return false;
+  return q.startsWith('https://') ||
+      q.startsWith('http://') ||
+      q.startsWith('s3://');
+}
+
+/// Item id on `/inventory-ins/available-stock` rows (web `stockRowItemId`).
+String? stockRowItemId(Map<String, dynamic> row) {
+  final fromItemId = validMongoId(row['item_id']);
+  if (fromItemId != null) return fromItemId;
+  return validMongoId(row['item']);
+}
+
+num coerceAvailableStockQty(Map<String, dynamic> row) {
+  return asNum(
+        firstNonNull(row, [
+          'availableStock',
+          'available_stock',
+          'remaining_quantity',
+        ]),
+      ) ??
+      0;
+}
+
+/// Label for inventory stock pickers (code + name when both exist).
+String stockItemDisplayLabel(
+  Map<String, dynamic>? item, {
+  String fallback = 'Item',
+}) {
+  if (item == null) return fallback;
+  final name = item['item_name']?.toString().trim() ?? '';
+  final code = item['item_code']?.toString().trim() ??
+      item['item_number']?.toString().trim() ??
+      '';
+  if (code.isNotEmpty && name.isNotEmpty) return '$code · $name';
+  if (name.isNotEmpty) return name;
+  if (code.isNotEmpty) return code;
+  return fallback;
+}
+
+Map<String, dynamic>? stockRowItemMap(Map<String, dynamic> row) {
+  final nested = row['item'];
+  if (nested is Map) return Map<String, dynamic>.from(nested);
+  return null;
 }
 
 String? _readableName(dynamic value) {
