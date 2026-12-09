@@ -12,6 +12,8 @@ import '../../../core/network/api_helpers.dart';
 import '../../../core/widgets/sort_menu.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/form_validation_helpers.dart';
+import '../../../core/utils/form_validators.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../../core/utils/list_query.dart';
 import '../../../core/theme/modern_widgets.dart';
 import '../../../core/widgets/motion.dart';
@@ -3027,8 +3029,10 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
                       TextField(
                         controller: contact,
                         keyboardType: TextInputType.phone,
+                        inputFormatters: indiaPhoneInputFormatters,
                         decoration: const InputDecoration(
                           labelText: 'Driver contact',
+                          hintText: '10-digit mobile number',
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -3106,6 +3110,17 @@ class _TransferDetailScreenState extends State<TransferDetailScreen> {
                               error: true,
                             );
                             return;
+                          }
+                          final driverContact = contact.text.trim();
+                          if (driverContact.isNotEmpty) {
+                            final driverErr = FormValidators.indiaPhone(
+                              driverContact,
+                              'Driver contact',
+                            );
+                            if (driverErr != null) {
+                              showPmsSnack(ctx, driverErr, error: true);
+                              return;
+                            }
                           }
                           final body = <String, dynamic>{
                             'items': itemsPayload,

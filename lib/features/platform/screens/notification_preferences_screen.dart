@@ -31,10 +31,6 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  bool get _pmsContext {
-    final org = context.read<OrgSession>();
-    return org.hasModule('project_management') && org.workspace == 'project_management';
-  }
 
   Future<void> _load() async {
     setState(() {
@@ -104,7 +100,8 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
   @override
   Widget build(BuildContext context) {
     final perms = Permissions(context.watch<AuthProvider>().user);
-    final showOrgRules = _pmsContext && perms.isSuperAdmin;
+    final pmsEnabled =
+        context.watch<OrgSession>().hasModule('project_management');
 
     return Scaffold(
       extendBody: true,
@@ -130,21 +127,29 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
               ),
               const SizedBox(height: 4),
               Text(
-                _pmsContext
+                pmsEnabled
                     ? 'Event delivery for your organisation (in-app, email, mobile push).'
-                    : 'Switch to the Projects workspace to manage PMS notification rules.',
+                    : 'Project Management must be enabled for your organisation to manage these rules.',
                 style: const TextStyle(color: AppTheme.muted, fontSize: 13, height: 1.35),
               ),
               const SizedBox(height: 12),
-              if (!showOrgRules)
-                Card(
+              if (!pmsEnabled)
+                const Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.all(16),
                     child: Text(
-                      perms.isSuperAdmin
-                          ? 'Open the Projects workspace to edit organisation notification rules.'
-                          : 'Organisation notification rules are managed by Super Admin.',
-                      style: const TextStyle(color: AppTheme.muted, height: 1.35),
+                      'Notification preferences are available when Project Management is enabled for your organisation.',
+                      style: TextStyle(color: AppTheme.muted, height: 1.35),
+                    ),
+                  ),
+                )
+              else if (!perms.isSuperAdmin)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text(
+                      'Organisation notification rules are managed by Super Admin.',
+                      style: TextStyle(color: AppTheme.muted, height: 1.35),
                     ),
                   ),
                 )
@@ -200,7 +205,7 @@ class _NotificationPreferencesScreenState extends State<NotificationPreferencesS
                           if (row['mobilePush'] is bool)
                             SwitchListTile(
                               contentPadding: EdgeInsets.zero,
-                              title: const Text('Mobile push'),
+                              title: const Text('Mobile Push'),
                               value: row['mobilePush'] as bool,
                               onChanged: saving ? null : (v) => _updateChannel(type, 'mobilePush', v),
                             ),

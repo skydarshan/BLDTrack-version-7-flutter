@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'dart:async';
 
 import 'core/config/staging_api_resolver.dart';
+import 'core/ui/global_fab_visibility.dart';
 import 'core/network/api_client.dart';
 import 'core/push/fcm_registration_service.dart';
 import 'core/storage/token_storage.dart';
@@ -49,6 +50,7 @@ class _AvidusAppState extends State<AvidusApp> {
   late final AppUpdateController _appUpdate;
   late final ApprovalsInboxBadge _inboxBadge;
   late final FcmRegistrationService _fcm;
+  late final GlobalFabVisibility _globalFabVisibility;
   final _deviceTokenStore = DeviceTokenStore();
 
   @override
@@ -85,6 +87,7 @@ class _AvidusAppState extends State<AvidusApp> {
     _pmsServices = PmsServices(apiClient);
     _appConfig = AppConfigStore(_appServices.appConfig);
     _inboxBadge = ApprovalsInboxBadge(_pmsServices);
+    _globalFabVisibility = GlobalFabVisibility();
     _orgSession = OrgSession(
       settingsApis: _settingsApis,
       tokenStorage: tokenStorage,
@@ -162,6 +165,9 @@ class _AvidusAppState extends State<AvidusApp> {
         ChangeNotifierProvider<AppConfigStore>.value(value: _appConfig),
         ChangeNotifierProvider<AppUpdateController>.value(value: _appUpdate),
         ChangeNotifierProvider<ApprovalsInboxBadge>.value(value: _inboxBadge),
+        ChangeNotifierProvider<GlobalFabVisibility>.value(
+          value: _globalFabVisibility,
+        ),
         Provider<AppServices>.value(value: _appServices),
         Provider<PmsServices>.value(value: _pmsServices),
         Provider<SettingsApis>.value(value: _settingsApis),

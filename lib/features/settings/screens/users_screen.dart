@@ -7,11 +7,13 @@ import '../../../core/widgets/sort_menu.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/form_validation_helpers.dart';
 import '../../../core/utils/form_validators.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../pms/widgets/pickers.dart';
 import '../../pms/widgets/pms_widgets.dart';
 import '../services/settings_apis.dart';
 import '../utils/permissions.dart';
+import '../utils/user_management.dart';
 import 'settings_form_widgets.dart';
 
 String _statusLabel(String? status) {
@@ -86,7 +88,7 @@ class _UsersScreenState extends State<UsersScreen> {
       });
       if (!mounted) return;
       setState(() {
-        _items = res.items;
+        _items = filterUsersForManagement(res.items);
         _pagination = res.pagination;
         _loading = false;
       });
@@ -110,13 +112,8 @@ class _UsersScreenState extends State<UsersScreen> {
       'sortBy': 'name',
       'sortOrder': 'asc',
     });
-    final isSa = _perms.isSuperAdmin;
     return mapToOptions(
-      rows.where((r) {
-        final name = (r['name']?.toString() ?? '').trim().toLowerCase();
-        if (name == 'super admin' && !isSa) return false;
-        return true;
-      }).toList(),
+      filterRolesForManagement(rows),
       labelOfRow: (r) => r['name']?.toString() ?? 'Role',
     );
   }
@@ -134,6 +131,14 @@ class _UsersScreenState extends State<UsersScreen> {
 
   Future<void> _openForm({Map<String, dynamic>? row}) async {
     final isEdit = row != null;
+    if (isEdit && !canManageUserRecord(row)) {
+      showPmsSnack(
+        context,
+        'Super Admin user cannot be edited from User Management',
+        error: true,
+      );
+      return;
+    }
     if (isEdit && !_perms.can(_permission, 'update') && !_perms.isSuperAdmin) {
       showPmsSnack(context, 'No update permission', error: true);
       return;
@@ -163,10 +168,8 @@ class _UsersScreenState extends State<UsersScreen> {
     final fieldErrors = FieldErrors();
 
     ModalRoute<dynamic>? sheetRoute;
-    final saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useRootNavigator: true,
+    final saved = await showSettingsBottomSheet<bool>(
+      context,
       builder: (ctx) {
         sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
@@ -211,28 +214,35 @@ class _UsersScreenState extends State<UsersScreen> {
                     TextFormField(
                       controller: phoneCtrl,
                       keyboardType: TextInputType.phone,
+                      inputFormatters: indiaPhoneInputFormatters,
                       decoration: InputDecoration(
                         labelText: 'Phone *',
                         errorText: fieldErrors['phone'],
+                        hintText: '10-digit mobile number',
                       ),
                     ),
                     const SizedBox(height: 8),
                     TextFormField(
                       controller: emailCtrl,
                       keyboardType: TextInputType.emailAddress,
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       decoration: InputDecoration(
                         labelText: 'Email *',
                         errorText: fieldErrors['email'],
                       ),
+                      onChanged: (_) => setLocal(() {
+                        fieldErrors.set(
+                          'email',
+                          FormValidators.email(emailCtrl.text),
+                        );
+                      }),
                     ),
                     const SizedBox(height: 8),
-                    TextFormField(
+                    PasswordTextField(
                       controller: passwordCtrl,
-                      obscureText: true,
-                      decoration: InputDecoration(
-                        labelText: isEdit ? 'Password (optional)' : 'Password *',
-                        errorText: fieldErrors['password'],
-                      ),
+                      labelText: isEdit ? 'Password (optional)' : 'Password *',
+                      errorText: fieldErrors['password'],
+                      validateStrength: true,
                     ),
                     const SizedBox(height: 8),
                     PickerField(
@@ -289,8 +299,14 @@ class _UsersScreenState extends State<UsersScreen> {
                       onPressed: () async {
                         fieldErrors.clear();
                         fieldErrors.set('name', requiredText(nameCtrl.text, 'Name'));
-                        fieldErrors.set('phone', requiredText(phoneCtrl.text, 'Phone'));
-                        fieldErrors.set('email', requiredText(emailCtrl.text, 'Email'));
+                        fieldErrors.set(
+                          'phone',
+                          FormValidators.indiaPhone(phoneCtrl.text, 'Phone number'),
+                        );
+                        fieldErrors.set(
+                          'email',
+                          FormValidators.email(emailCtrl.text),
+                        );
                         if (!isEdit) {
                           fieldErrors.set('password', FormValidators.strongPassword(passwordCtrl.text));
                         } else if (passwordCtrl.text.trim().isNotEmpty) {
@@ -359,6 +375,14 @@ class _UsersScreenState extends State<UsersScreen> {
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {
+    if (!canManageUserRecord(row)) {
+      showPmsSnack(
+        context,
+        'Super Admin user cannot be deleted from User Management',
+        error: true,
+      );
+      return;
+    }
     if (!_perms.can(_permission, 'delete') && !_perms.isSuperAdmin) {
       showPmsSnack(context, 'No delete permission', error: true);
       return;
@@ -420,26 +444,11 @@ class _UsersScreenState extends State<UsersScreen> {
         children: [
           Padding(
             padding: AppTheme.filterPadding,
-            child: TextField(
+            child: SettingsSearchField(
               controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _search = _searchCtrl.text.trim();
-                      _page = 1;
-                    });
-                    _load();
-                  },
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (v) {
+              onSearch: () {
                 setState(() {
-                  _search = v.trim();
+                  _search = _searchCtrl.text.trim();
                   _page = 1;
                 });
                 _load();
@@ -499,32 +508,38 @@ class _UsersScreenState extends State<UsersScreen> {
                                     _statusLabel(row['status']?.toString()),
                                   ].where((e) => e.isNotEmpty).join(' · '),
                                 ),
-                                trailing: PopupMenuButton<String>(
-                                  onSelected: (v) {
-                                    if (v == 'edit') _openForm(row: row);
-                                    if (v == 'delete') _delete(row);
-                                  },
-                                  itemBuilder: (_) => [
-                                    if (_perms.can(_permission, 'update') ||
-                                        _perms.isSuperAdmin)
-                                      const PopupMenuItem(
-                                        value: 'edit',
-                                        child: Text('Edit'),
-                                      ),
-                                    if ((!isSelf) &&
-                                        (_perms.can(_permission, 'delete') ||
-                                            _perms.isSuperAdmin))
-                                      const PopupMenuItem(
-                                        value: 'delete',
-                                        child: Text(
-                                          'Delete',
-                                          style:
-                                              TextStyle(color: AppTheme.danger),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                onTap: () => _openForm(row: row),
+                                trailing: canManageUserRecord(row)
+                                    ? PopupMenuButton<String>(
+                                        onSelected: (v) {
+                                          if (v == 'edit') _openForm(row: row);
+                                          if (v == 'delete') _delete(row);
+                                        },
+                                        itemBuilder: (_) => [
+                                          if (_perms.can(
+                                                  _permission, 'update') ||
+                                              _perms.isSuperAdmin)
+                                            const PopupMenuItem(
+                                              value: 'edit',
+                                              child: Text('Edit'),
+                                            ),
+                                          if ((!isSelf) &&
+                                              (_perms.can(
+                                                      _permission, 'delete') ||
+                                                  _perms.isSuperAdmin))
+                                            const PopupMenuItem(
+                                              value: 'delete',
+                                              child: Text(
+                                                'Delete',
+                                                style: TextStyle(
+                                                    color: AppTheme.danger),
+                                              ),
+                                            ),
+                                        ],
+                                      )
+                                    : null,
+                                onTap: canManageUserRecord(row)
+                                    ? () => _openForm(row: row)
+                                    : null,
                               ),
                             );
                           },

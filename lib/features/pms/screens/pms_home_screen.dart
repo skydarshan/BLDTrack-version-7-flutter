@@ -485,6 +485,18 @@ class _PmsHomeScreenState extends State<PmsHomeScreen> {
                           const SizedBox(height: AppTheme.sectionGap),
                           EntranceItem(
                             index: 7,
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: OutlinedButton.icon(
+                                onPressed: () => context.go('/pms/portfolio'),
+                                icon: const Icon(Icons.business_outlined, size: 18),
+                                label: const Text('Portfolio view'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          EntranceItem(
+                            index: 7,
                             child: _StatusChartCard(
                               title: 'Project status',
                               subtitle:

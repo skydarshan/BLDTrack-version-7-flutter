@@ -1,0 +1,104 @@
+# Build iOS IPA on macOS (TestFlight / App Store).
+# Trigger: Actions → iOS TestFlight → Run workflow
+#
+# Required GitHub repo secrets (Repository settings → Secrets):
+#   IOS_CERTIFICATE_BASE64   — distribution .p12 (base64)
+#   IOS_CERTIFICATE_PASSWORD — .p12 password
+#   IOS_PROVISION_PROFILE_BASE64 — App Store provisioning profile (base64)
+#
+# Optional (push / FCM — app works without these):
+#   FIREBASE_API_KEY, FIREBASE_APP_ID, FIREBASE_MESSAGING_SENDER_ID, FIREBASE_PROJECT_ID
+#
+# Upload IPA: Transporter app or Xcode Organizer → App Store Connect → TestFlight
+
+name: iOS TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_name:
+        description: Marketing version (CFBundleShortVersionString)
+        required: false
+        default: '1.0.11'
+      build_number:
+        description: Build number (CFBundleVersion)
+        required: false
+        default: '28'
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install
+
+      - name: Import code signing certificate
+        env:
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+        run: |
+          if [ -z "$IOS_CERTIFICATE_BASE64" ]; then
+            echo "::error::Set IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_PROVISION_PROFILE_BASE64 in repo secrets."
+            exit 1
+          fi
+          CERT_PATH=$RUNNER_TEMP/build_certificate.p12
+          PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+          echo -n "$IOS_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
+          echo -n "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
+          security create-keychain -p "ci" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "ci" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
+
+      - name: Build IPA (live API)
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          DEFINES="--dart-define=API_BASE_URL=https://api.bldtrack.ai"
+          if [ -n "$FIREBASE_API_KEY" ]; then
+            DEFINES="$DEFINES --dart-define=FIREBASE_API_KEY=$FIREBASE_API_KEY"
+            DEFINES="$DEFINES --dart-define=FIREBASE_APP_ID=$FIREBASE_APP_ID"
+            DEFINES="$DEFINES --dart-define=FIREBASE_MESSAGING_SENDER_ID=$FIREBASE_MESSAGING_SENDER_ID"
+            DEFINES="$DEFINES --dart-define=FIREBASE_PROJECT_ID=$FIREBASE_PROJECT_ID"
+            DEFINES="$DEFINES --dart-define=FIREBASE_IOS_BUNDLE_ID=ai.bldtrack.avidusProduct"
+          fi
+          flutter build ipa \
+            --release \
+            --build-name="${{ inputs.build_name }}" \
+            --build-number="${{ inputs.build_number }}" \
+            --export-options-plist=ios/ExportOptions.plist \
+            $DEFINES
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BldTrack-ios-${{ inputs.build_name }}-${{ inputs.build_number }}
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error

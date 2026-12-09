@@ -50,7 +50,21 @@ class _ProjectScheduleForecastPanelState extends State<ProjectScheduleForecastPa
       );
     }
     final forecast = widget.forecast;
-    if (forecast == null) return const SizedBox.shrink();
+    if (forecast == null) {
+      return _forecastCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _forecastHeader(
+              modelVersion: 'p1-deterministic-v1',
+              canRefresh: widget.canRefresh,
+              busy: widget.busy,
+              onRefresh: widget.onRefresh,
+            ),
+          ],
+        ),
+      );
+    }
 
     final driving = asMapList(forecast['driving_tasks'] is List ? forecast['driving_tasks'] as List : const []);
     final tl = forecast['project'] is Map
@@ -63,53 +77,50 @@ class _ProjectScheduleForecastPanelState extends State<ProjectScheduleForecastPa
         .where((id) => id.isNotEmpty)
         .toList();
 
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+    final vs = tl['estimated_vs_planned_days'];
+    final delayed = forecast['delayed_task_count'];
+    final delayedN = delayed is num ? delayed.toInt() : 0;
+    String vsPlan = '—';
+    if (vs is num) {
+      final v = vs.toInt();
+      vsPlan = v > 0 ? '+$v' : '$v';
+      vsPlan = '$vsPlan day${v.abs() == 1 ? '' : 's'}';
+    }
+
+    return _forecastCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _forecastHeader(
+            modelVersion: forecast['model_version']?.toString() ?? 'p1-deterministic-v1',
+            canRefresh: widget.canRefresh,
+            busy: widget.busy,
+            onRefresh: widget.onRefresh,
+          ),
+          const SizedBox(height: 14),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Expanded(child: _stat('Planned finish', formatDprDate(tl['end_date']))),
+                Expanded(child: _stat('Estimated finish', formatDprDate(tl['estimated_end_date']))),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Schedule forecast', style: AppTheme.titleSmall),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Model ${forecast['model_version'] ?? 'p1-deterministic-v1'} — refresh after progress updates.',
-                        style: AppTheme.bodySmall.copyWith(color: AppTheme.muted),
-                      ),
-                    ],
+                  child: _stat(
+                    'vs plan',
+                    vsPlan,
+                    subtitle: '$delayedN delayed task${delayedN == 1 ? '' : 's'}',
                   ),
-                ),
-                if (widget.canRefresh)
-                  OutlinedButton(
-                    onPressed: widget.busy != null ? null : widget.onRefresh,
-                    child: Text(widget.busy == 'refresh' ? 'Refreshing…' : 'Refresh estimates'),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _stat('Planned finish', formatDprDate(tl['end_date'])),
-                ),
-                Expanded(
-                  child: _stat('Estimated finish', formatDprDate(tl['estimated_end_date'])),
                 ),
               ],
             ),
-            if (tl['estimated_vs_planned_days'] != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Vs plan: ${tl['estimated_vs_planned_days']} day(s)',
-                style: AppTheme.bodySmall.copyWith(fontWeight: FontWeight.w600),
-              ),
-            ],
+          ),
+          if (tl['estimated_at'] != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Updated ${formatDprDate(tl['estimated_at'])}',
+              style: AppTheme.bodySmall.copyWith(color: AppTheme.muted),
+            ),
+          ],
             if (driving.isNotEmpty) ...[
               const SizedBox(height: 12),
               Text('Driving tasks', style: AppTheme.titleSmall.copyWith(fontSize: 14)),
@@ -156,17 +167,68 @@ class _ProjectScheduleForecastPanelState extends State<ProjectScheduleForecastPa
             ],
           ],
         ),
-      ),
     );
   }
 
-  Widget _stat(String label, String value) {
+  Widget _forecastCard({required Widget child}) {
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      elevation: 0.5,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: Colors.black.withValues(alpha: 0.06)),
+      ),
+      child: Padding(padding: const EdgeInsets.all(14), child: child),
+    );
+  }
+
+  Widget _forecastHeader({
+    required String modelVersion,
+    required bool canRefresh,
+    required String? busy,
+    required VoidCallback onRefresh,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Schedule forecast', style: AppTheme.titleSmall),
+              const SizedBox(height: 4),
+              Text(
+                'Deterministic pace model ($modelVersion). Refresh after progress updates to refresh the estimated bar on the Gantt.',
+                style: AppTheme.bodySmall.copyWith(color: AppTheme.muted, height: 1.35),
+              ),
+            ],
+          ),
+        ),
+        if (canRefresh)
+          OutlinedButton(
+            onPressed: busy != null ? null : onRefresh,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.brand,
+              side: const BorderSide(color: AppTheme.brand),
+              visualDensity: VisualDensity.compact,
+            ),
+            child: Text(busy == 'refresh' ? 'Refreshing…' : 'Refresh estimates'),
+          ),
+      ],
+    );
+  }
+
+  Widget _stat(String label, String value, {String? subtitle}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label, style: AppTheme.bodySmall.copyWith(color: AppTheme.muted)),
         const SizedBox(height: 2),
         Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+        if (subtitle != null) ...[
+          const SizedBox(height: 2),
+          Text(subtitle, style: AppTheme.bodySmall.copyWith(color: AppTheme.muted)),
+        ],
       ],
     );
   }

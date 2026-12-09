@@ -105,8 +105,9 @@ class ContractorImportRow {
 
     final rowIssues = <String>[];
     if (name.isEmpty) rowIssues.add('Contractor name is required');
-    if (phone.replaceAll(RegExp(r'\D'), '').length < 6) {
-      rowIssues.add('Phone is required (min 6 digits)');
+    final phoneDigits = phone.replaceAll(RegExp(r'\D'), '');
+    if (phoneDigits.length != 10) {
+      rowIssues.add('Phone is required (exactly 10 digits)');
     }
     final natureRaw = cellAt(record, index, 'nature_of_work');
     final nature = normalizeContractorNature(natureRaw);

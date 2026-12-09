@@ -11,12 +11,14 @@ class AuthScaffold extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.child,
+    this.footer,
     this.animateEntrance = false,
   });
 
   final String title;
   final String subtitle;
   final Widget child;
+  final Widget? footer;
 
   /// Page-entry fade and rise. Off for screens that share this shell.
   final bool animateEntrance;
@@ -76,6 +78,7 @@ class AuthScaffold extends StatelessWidget {
             ),
           ),
         ),
+        if (footer != null) _slot(4, footer!),
       ],
     );
 
@@ -91,7 +94,11 @@ class AuthScaffold extends StatelessWidget {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 480),
                 child: animateEntrance
-                    ? StaggeredEntrance(maxIndex: 3, slide: 28, child: column)
+                    ? StaggeredEntrance(
+                        maxIndex: footer != null ? 4 : 3,
+                        slide: 28,
+                        child: column,
+                      )
                     : column,
               ),
             ),

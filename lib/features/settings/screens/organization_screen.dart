@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 
 import '../../../core/network/api_exception.dart';
 import '../../../core/utils/form_validation_helpers.dart';
+import '../../../core/utils/form_validators.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../../core/org/org_modules.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -12,6 +14,7 @@ import '../../org/widgets/module_entitlements_editor.dart';
 import '../../pms/widgets/pms_widgets.dart';
 import '../services/settings_apis.dart';
 import '../utils/permissions.dart';
+import '../utils/user_management.dart';
 
 class OrganizationScreen extends StatefulWidget {
   const OrganizationScreen({super.key});
@@ -22,6 +25,7 @@ class OrganizationScreen extends StatefulWidget {
 
 class _OrganizationScreenState extends State<OrganizationScreen> {
   static const _permission = 'organization';
+  static const _inlineFieldKeys = {'name', 'contactPhone', 'address'};
 
   final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
@@ -159,7 +163,7 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
         _unsupportedSubmodules = unsupportedSubmoduleKeys(rawModules);
         _modules = normalizeOrgModules(rawModules);
         _savedModules = normalizeOrgModules(rawModules);
-        _roles = roles;
+        _roles = filterRolesForManagement(roles);
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -205,6 +209,11 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
     _fieldErrors.clear();
     if (!modulesOnly) {
       _fieldErrors.set('name', requiredText(_nameCtrl.text, 'Name'));
+      _fieldErrors.set('address', requiredText(_addressCtrl.text, 'Address'));
+      _fieldErrors.set(
+        'contactPhone',
+        FormValidators.indiaPhoneOptional(_phoneCtrl.text, 'Contact phone'),
+      );
     }
     if (_canEditModules && !anyModuleEnabled(_modules)) {
       _fieldErrors.set('modules', 'Select at least one product module');
@@ -235,7 +244,6 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
     }
     if (_fieldErrors.hasErrors) {
       setState(() {});
-      showPmsSnack(context, _fieldErrors.messages.first, error: true);
       return;
     }
 
@@ -307,9 +315,12 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
       if (mounted) await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
-      _fieldErrors.merge(apiFieldErrors(e));
+      final apiFields = apiFieldErrors(e);
+      _fieldErrors.merge(apiFields);
       setState(() {});
-      showPmsSnack(context, formatApiErrorSummary(e), error: true);
+      if (apiFields.isEmpty) {
+        showPmsSnack(context, formatApiErrorSummary(e), error: true);
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -369,11 +380,22 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
                       ),
                       const SizedBox(height: 16),
                     ],
-                    if (_fieldErrors.hasErrors)
-                      ValidationSummaryBanner(messages: _fieldErrors.messages),
+                    if (_fieldErrors
+                        .messagesExceptKeys(_inlineFieldKeys)
+                        .isNotEmpty)
+                      ValidationSummaryBanner(
+                        messages: _fieldErrors
+                            .messagesExceptKeys(_inlineFieldKeys),
+                      ),
                     TextFormField(
                       controller: _nameCtrl,
                       enabled: canUpdate,
+                      onChanged: canUpdate
+                          ? (_) {
+                              if (_fieldErrors['name'] == null) return;
+                              setState(() => _fieldErrors.set('name', null));
+                            }
+                          : null,
                       decoration: InputDecoration(
                         labelText: 'Name *',
                         errorText: _fieldErrors['name'],
@@ -391,14 +413,29 @@ class _OrganizationScreenState extends State<OrganizationScreen> {
                       controller: _phoneCtrl,
                       enabled: canUpdate,
                       keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(labelText: 'Contact phone'),
+                      inputFormatters: indiaPhoneInputFormatters,
+                      decoration: InputDecoration(
+                        labelText: 'Contact phone',
+                        errorText: _fieldErrors['contactPhone'],
+                        hintText: '10-digit mobile number',
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _addressCtrl,
                       enabled: canUpdate,
                       maxLines: 3,
-                      decoration: const InputDecoration(labelText: 'Address'),
+                      onChanged: canUpdate
+                          ? (_) {
+                              if (_fieldErrors['address'] == null) return;
+                              setState(() =>
+                                  _fieldErrors.set('address', null));
+                            }
+                          : null,
+                      decoration: InputDecoration(
+                        labelText: 'Address *',
+                        errorText: _fieldErrors['address'],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     if (!canEditModules)

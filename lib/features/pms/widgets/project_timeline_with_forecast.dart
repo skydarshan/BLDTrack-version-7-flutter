@@ -1,18 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/network/api_helpers.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../org/org_session.dart';
 import '../../settings/utils/permissions.dart';
 import '../utils/dpr_format.dart';
 import '../utils/org_schedule_estimate.dart';
-import '../widgets/pms_widgets.dart';
+import '../utils/place_filter.dart';
 import 'project_schedule_forecast_panel.dart';
+import 'project_timeline_panel.dart';
+import 'task_place_filters.dart';
 
 class ProjectTimelineWithForecast extends StatelessWidget {
   const ProjectTimelineWithForecast({
     super.key,
+    required this.projectId,
+    required this.placeFilter,
+    required this.onPlaceFilterChanged,
     required this.timeline,
     required this.forecast,
     required this.forecastBusy,
@@ -21,13 +28,28 @@ class ProjectTimelineWithForecast extends StatelessWidget {
     required this.onAccept,
     required this.onReloadForecast,
     required this.forecastLoading,
+    this.filtered = false,
+    this.criticalPath,
+    this.baseline,
+    this.onTakeBaseline,
+    this.timelineBusy = false,
+    this.timelineError,
   });
 
+  final String projectId;
+  final TaskPlaceFilter placeFilter;
+  final ValueChanged<TaskPlaceFilter> onPlaceFilterChanged;
   final Map<String, dynamic>? timeline;
   final Map<String, dynamic>? forecast;
   final String? forecastBusy;
   final bool archived;
   final bool forecastLoading;
+  final bool filtered;
+  final Map<String, dynamic>? criticalPath;
+  final Map<String, dynamic>? baseline;
+  final Future<void> Function()? onTakeBaseline;
+  final bool timelineBusy;
+  final String? timelineError;
   final VoidCallback onRefresh;
   final void Function(List<String> taskIds, void Function() clear) onAccept;
   final VoidCallback onReloadForecast;
@@ -36,119 +58,102 @@ class ProjectTimelineWithForecast extends StatelessWidget {
   Widget build(BuildContext context) {
     final org = context.watch<OrgSession>();
     final perms = Permissions(context.watch<AuthProvider>().user);
-    final showForecast = orgScheduleEstimateEnabled(org.organization);
     final canEdit = perms.can('task', 'update') || perms.isSuperAdmin;
     final allowAccept = orgScheduleAllowAcceptIntoPlan(org.organization);
 
-    final tasks = (timeline?['tasks'] is List)
-        ? (timeline!['tasks'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList()
-        : <Map<String, dynamic>>[];
-
-    if (tasks.isEmpty && !showForecast) {
-      return const EmptyState(message: 'No timeline data');
-    }
-
     return RefreshIndicator(
-      onRefresh: () async {
-        onReloadForecast();
-      },
+      onRefresh: () async => onReloadForecast(),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.only(bottom: 24),
         children: [
-          if (showForecast)
-            ProjectScheduleForecastPanel(
-              forecast: forecast,
-              loading: forecastLoading,
-              busy: forecastBusy,
-              canRefresh: canEdit && !archived,
-              canAccept: canEdit && !archived,
-              allowAccept: allowAccept,
-              onRefresh: onRefresh,
-              onAccept: onAccept,
+          TaskPlaceFilters(
+            projectId: projectId,
+            value: placeFilter,
+            onChanged: onPlaceFilterChanged,
+          ),
+          ProjectScheduleForecastPanel(
+            forecast: forecast,
+            loading: forecastLoading,
+            busy: forecastBusy,
+            canRefresh: canEdit && !archived,
+            canAccept: canEdit && !archived,
+            allowAccept: allowAccept,
+            onRefresh: onRefresh,
+            onAccept: onAccept,
+          ),
+          Card(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            elevation: 0,
+            color: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: Colors.black.withValues(alpha: 0.06)),
             ),
-          if (tasks.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: EmptyState(message: 'No timeline tasks'),
-            )
-          else
-            ..._timelineBars(tasks),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (onTakeBaseline != null)
+                    OutlinedButton(
+                      onPressed: !canEdit || archived ? null : () => onTakeBaseline!(),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.brand,
+                        side: const BorderSide(color: AppTheme.brand),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Take baseline now', style: TextStyle(fontSize: 12)),
+                    ),
+                  if (criticalPath?['forecast_end'] != null)
+                    Text(
+                      _criticalPathLine(criticalPath!),
+                      style: const TextStyle(fontSize: 11, color: AppTheme.muted),
+                    ),
+                  Text(
+                    baseline?['taken_at'] != null
+                        ? 'Baseline taken: ${formatDprDate(baseline!['taken_at'])}'
+                        : 'No baseline yet — take one before the programme moves.',
+                    style: const TextStyle(fontSize: 11, color: AppTheme.muted),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          ProjectTimelinePanel(
+            timeline: timeline,
+            busy: timelineBusy,
+            error: timelineError,
+            filtered: filtered,
+            criticalPath: criticalPath,
+            baseline: baseline,
+            onViewTask: (task) {
+              final id = idOf(task);
+              if (id != null) context.push('/pms/tasks/$id');
+            },
+          ),
         ],
       ),
     );
   }
 
-  List<Widget> _timelineBars(List<Map<String, dynamic>> tasks) {
-    DateTime? min;
-    DateTime? max;
-    for (final t in tasks) {
-      final s = parseApiDate(t['start_date']);
-      final e = parseApiDate(t['due_date'] ?? t['end_date']);
-      if (s != null && (min == null || s.isBefore(min))) min = s;
-      if (e != null && (max == null || e.isAfter(max))) max = e;
-      if (s != null && (max == null || s.isAfter(max))) max = s;
-      if (e != null && (min == null || e.isBefore(min))) min = e;
+  String _criticalPathLine(Map<String, dynamic> cp) {
+    final end = formatDprDate(cp['forecast_end']);
+    final slip = cp['slip_days'];
+    final path = cp['critical_path'];
+    final count = path is List ? path.length : 0;
+    var slipText = '';
+    if (slip is num) {
+      if (slip > 0) {
+        slipText = ' · ${slip.toInt()} day(s) later than plan';
+      } else if (slip < 0) {
+        slipText = ' · ${slip.abs().toInt()} day(s) ahead';
+      } else {
+        slipText = ' · on plan';
+      }
     }
-    final span = (min != null && max != null) ? max.difference(min).inDays.clamp(1, 36500) : 1;
-
-    return [
-      for (var i = 0; i < tasks.length; i++)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(tasks[i]['title']?.toString() ?? 'Task', style: const TextStyle(fontWeight: FontWeight.w600)),
-              Text(
-                '${formatDprDate(tasks[i]['start_date'])} → ${formatDprDate(tasks[i]['due_date'] ?? tasks[i]['end_date'])}',
-                style: const TextStyle(color: AppTheme.muted, fontSize: 12),
-              ),
-              const SizedBox(height: 6),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final start = parseApiDate(tasks[i]['start_date']);
-                  final end = parseApiDate(tasks[i]['due_date'] ?? tasks[i]['end_date']);
-                  var left = 0.0;
-                  var width = 1.0;
-                  if (min != null && start != null && end != null) {
-                    left = start.difference(min).inDays / span;
-                    width = (end.difference(start).inDays / span).clamp(0.02, 1.0);
-                  }
-                  final barLeft = left * constraints.maxWidth;
-                  final barWidth = (width * constraints.maxWidth).clamp(8.0, constraints.maxWidth);
-                  return SizedBox(
-                    height: 10,
-                    child: Stack(
-                      children: [
-                        Container(
-                          decoration: BoxDecoration(
-                            color: AppTheme.border,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                        Positioned(
-                          left: barLeft.clamp(0.0, constraints.maxWidth - 8),
-                          width: barWidth,
-                          top: 0,
-                          bottom: 0,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: AppTheme.accent,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-    ];
+    return 'CPM forecast end: $end$slipText · $count critical task(s)';
   }
 }

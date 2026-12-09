@@ -164,17 +164,30 @@ class SettingsApis {
     return unwrapDataMap(res.data);
   }
 
-  Future<void> verifyNotificationEmail(Map<String, dynamic> data) =>
-      _client.post<Map<String, dynamic>>(
-        '/organizations/current/notification-email/verify',
-        data: data,
-      );
+  Future<Map<String, dynamic>> verifyNotificationEmail(
+    Map<String, dynamic> data,
+  ) async {
+    final res = await _client.post<Map<String, dynamic>>(
+      '/organizations/current/notification-email/verify',
+      data: data,
+    );
+    return unwrapDataMap(res.data);
+  }
 
-  Future<void> testNotificationEmail() =>
-      _client.post<Map<String, dynamic>>(
-        '/organizations/current/notification-email/test',
-        data: const {},
-      );
+  Future<Map<String, dynamic>> testNotificationEmail({
+    String? recipientEmail,
+  }) async {
+    final body = <String, dynamic>{};
+    final recipient = recipientEmail?.trim();
+    if (recipient != null && recipient.isNotEmpty) {
+      body['recipientEmail'] = recipient.toLowerCase();
+    }
+    final res = await _client.post<Map<String, dynamic>>(
+      '/organizations/current/notification-email/test',
+      data: body,
+    );
+    return unwrapDataMap(res.data);
+  }
 
   /// GET /email-templates?module=procurement|inventory|project_management
   Future<List<Map<String, dynamic>>> listEmailTemplates(String module) async {

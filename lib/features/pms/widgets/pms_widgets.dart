@@ -265,10 +265,18 @@ class CenteredScrollLoader extends StatelessWidget {
 
 /// Empty message centered in the remaining page, still pull-to-refreshable.
 class EmptyListBody extends StatelessWidget {
-  const EmptyListBody({super.key, required this.message, this.icon});
+  const EmptyListBody({
+    super.key,
+    required this.message,
+    this.icon,
+    this.subtitle,
+    this.action,
+  });
 
   final String message;
   final IconData? icon;
+  final String? subtitle;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -282,7 +290,26 @@ class EmptyListBody extends StatelessWidget {
           children: [
             SizedBox(
               height: height,
-              child: EmptyState(message: message, icon: icon),
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      EmptyState(message: message, icon: icon),
+                      if (subtitle != null && subtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          subtitle!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+                        ),
+                      ],
+                      if (action != null) ...[const SizedBox(height: 16), action!],
+                    ],
+                  ),
+                ),
+              ),
             ),
           ],
         );

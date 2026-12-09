@@ -10,10 +10,12 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/form_validation_helpers.dart';
 import '../../../core/utils/form_validators.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../settings/services/settings_apis.dart';
 import '../services/pms_services.dart';
 import '../utils/pms_constants.dart';
 import '../utils/site_access.dart';
 import '../utils/site_options.dart';
+import '../utils/task_coordinator_options.dart';
 import '../widgets/media_widgets.dart';
 import '../widgets/pickers.dart';
 import '../widgets/pms_widgets.dart';
@@ -67,7 +69,11 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
   List<PendingFile> _pendingMedia = [];
 
   List<OptionItem> _users = const [];
+  List<Map<String, dynamic>> _userRows = const [];
+  Map<String, dynamic>? _organization;
   final _fieldErrors = FieldErrors();
+  /// Default lead/manager pre-fill must not complete step 2 until user picks roles.
+  bool _teamRolesConfirmed = false;
 
   @override
   void initState() {
@@ -95,15 +101,28 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
     });
     try {
       final api = context.read<PmsServices>();
+      final settings = context.read<SettingsApis>();
       final me = widget.isEdit ? null : context.read<AuthProvider>().user;
-      _users = mapToOptions(await api.masters.listUsers());
+      _userRows = await api.masters.listUsers();
+      _users = mapToOptions(_userRows);
+      try {
+        _organization = await settings.getOrganization();
+      } catch (_) {}
       if (!widget.isEdit && me != null && mounted) {
         _managerId = me.id;
         _managerLabel = me.name;
         _leadId = me.id;
         _leadLabel = me.name;
-        _coordinatorId = me.id;
-        _coordinatorLabel = me.name;
+        _coordinatorId = pickEligibleCoordinatorId(
+          preferredId: me.id,
+          users: _userRows,
+          organization: _organization,
+        );
+        if (_coordinatorId != null) {
+          final match = _users.where((u) => u.value == _coordinatorId);
+          _coordinatorLabel =
+              match.isNotEmpty ? match.first.label : me.name;
+        }
       }
       if (widget.isEdit) {
         final project = await api.projects.getById(widget.projectId!);
@@ -360,6 +379,9 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
         );
       }
       if (!mounted) return;
+      setState(() => _saving = false);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
       await showSavedConfirmation(
         context,
         widget.isEdit ? 'Project updated' : 'Project created',
@@ -412,7 +434,15 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
                       style: TextStyle(color: AppTheme.muted, fontSize: 13),
                     ),
                     const SizedBox(height: 14),
-                    const _AddProjectSteps(),
+                    _AddProjectSteps(
+                      basicsDone: _nameCtrl.text.trim().length >= 2 &&
+                          (_siteId ?? '').isNotEmpty &&
+                          _priority.isNotEmpty,
+                      teamDone: _teamRolesConfirmed &&
+                          (_leadId ?? '').isNotEmpty &&
+                          (_managerId ?? '').isNotEmpty,
+                      scheduleDone: _startDate != null && _endDate != null,
+                    ),
                     const SizedBox(height: 16),
                   ],
                   TextFormField(
@@ -452,6 +482,25 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
                           _siteRaw = picked.raw;
                           _serverCode = null;
                           _fieldErrors.set('site', null);
+                          final scoped = coordinatorUsersForSite(
+                            users: _userRows,
+                            organization: _organization,
+                            siteId: _siteId,
+                          );
+                          final next = pickEligibleCoordinatorId(
+                            preferredId: _coordinatorId,
+                            users: scoped,
+                            organization: _organization,
+                          );
+                          _coordinatorId = next;
+                          _coordinatorLabel = '';
+                          if (next != null) {
+                            final match =
+                                _coordinatorOptions().where((u) => u.value == next);
+                            if (match.isNotEmpty) {
+                              _coordinatorLabel = match.first.label;
+                            }
+                          }
                         });
                         _scheduleGeneratedCode();
                       },
@@ -484,6 +533,7 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
                     onPicked: (picked) {
                       _leadId = picked.value;
                       _leadLabel = picked.label;
+                      _teamRolesConfirmed = true;
                     },
                   ),
                   const SizedBox(height: 12),
@@ -498,9 +548,26 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
                           _coordinatorId == null || _coordinatorId == _managerId;
                       _managerId = picked.value;
                       _managerLabel = picked.label;
+                      _teamRolesConfirmed = true;
                       if (followCoordinator) {
-                        _coordinatorId = picked.value;
-                        _coordinatorLabel = picked.label;
+                        final next = pickEligibleCoordinatorId(
+                          preferredId: picked.value,
+                          users: coordinatorUsersForSite(
+                            users: _userRows,
+                            organization: _organization,
+                            siteId: _siteId,
+                          ),
+                          organization: _organization,
+                        );
+                        _coordinatorId = next;
+                        _coordinatorLabel = '';
+                        if (next != null) {
+                          final match = _coordinatorOptions()
+                              .where((u) => u.value == next);
+                          if (match.isNotEmpty) {
+                            _coordinatorLabel = match.first.label;
+                          }
+                        }
                       }
                     },
                   ),
@@ -511,11 +578,23 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
                     valueLabel: _coordinatorLabel,
                     errorKey: 'coordinator',
                     selected: _coordinatorId,
+                    options: _coordinatorOptions(),
+                    emptyMessage:
+                        'No users with Ready for completion role for this site',
                     onPicked: (picked) {
                       _coordinatorId = picked.value;
                       _coordinatorLabel = picked.label;
                     },
                   ),
+                  if (taskOwnerRoleId(_organization) != null &&
+                      taskOwnerRoleId(_organization)!.isNotEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Only users with the Ready for completion role appear here (used as default task coordinator).',
+                        style: TextStyle(fontSize: 12, color: AppTheme.muted),
+                      ),
+                    ),
                   if (widget.isEdit) ...[
                     const SizedBox(height: 12),
                     AppDropdownFormField<String>(
@@ -760,6 +839,20 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
     );
   }
 
+  List<OptionItem> _coordinatorOptions() {
+    return mapToOptions(
+      coordinatorUsersForSite(
+        users: _userRows,
+        organization: _organization,
+        siteId: _siteId,
+        keepIds: [
+          if (_coordinatorId != null && _coordinatorId!.isNotEmpty)
+            _coordinatorId!,
+        ],
+      ),
+    );
+  }
+
   Widget _personField({
     required String label,
     required bool required,
@@ -767,8 +860,11 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
     required String errorKey,
     required String? selected,
     required void Function(OptionItem picked) onPicked,
+    List<OptionItem>? options,
+    String? emptyMessage,
   }) {
     final needsSite = !widget.isEdit && (_siteId == null || _siteId!.isEmpty);
+    final pickerOptions = options ?? _users;
     return PickerField(
       label: label,
       required: required,
@@ -782,8 +878,9 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
         final picked = await showOptionPicker(
           context,
           title: label,
-          options: _users,
+          options: pickerOptions,
           selected: selected,
+          emptyMessage: emptyMessage ?? 'No options',
         );
         if (picked == null) return;
         setState(() {
@@ -796,7 +893,15 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
 }
 
 class _AddProjectSteps extends StatelessWidget {
-  const _AddProjectSteps();
+  const _AddProjectSteps({
+    required this.basicsDone,
+    required this.teamDone,
+    required this.scheduleDone,
+  });
+
+  final bool basicsDone;
+  final bool teamDone;
+  final bool scheduleDone;
 
   @override
   Widget build(BuildContext context) {
@@ -805,6 +910,21 @@ class _AddProjectSteps extends StatelessWidget {
       ('2', 'Team & Roles', 'Lead & Manager'),
       ('3', 'Schedule', 'Start & end date'),
     ];
+    final done = [basicsDone, teamDone, scheduleDone];
+    final focusIndex = !basicsDone
+        ? 0
+        : !teamDone
+            ? 1
+            : !scheduleDone
+                ? 2
+                : -1;
+
+    bool stepHighlighted(int index) {
+      if (focusIndex < 0) return true;
+      if (done[index]) return true;
+      return index == focusIndex;
+    }
+
     return Row(
       children: [
         for (var i = 0; i < steps.length; i++) ...[
@@ -817,12 +937,16 @@ class _AddProjectSteps extends StatelessWidget {
                   children: [
                     CircleAvatar(
                       radius: 10,
-                      backgroundColor: i == 0 ? AppTheme.accent : const Color(0xFFE5E7EB),
+                      backgroundColor: stepHighlighted(i)
+                          ? AppTheme.accent
+                          : const Color(0xFFE5E7EB),
                       child: Text(
                         steps[i].$1,
                         style: TextStyle(
                           fontSize: 11,
-                          color: i == 0 ? Colors.white : AppTheme.muted,
+                          color: stepHighlighted(i)
+                              ? Colors.white
+                              : AppTheme.muted,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -833,7 +957,13 @@ class _AddProjectSteps extends StatelessWidget {
                         steps[i].$2,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: stepHighlighted(i)
+                              ? AppTheme.primary
+                              : AppTheme.muted,
+                        ),
                       ),
                     ),
                   ],
@@ -849,7 +979,9 @@ class _AddProjectSteps extends StatelessWidget {
                 Container(
                   height: 3,
                   decoration: BoxDecoration(
-                    color: i == 0 ? AppTheme.accent : const Color(0xFFE5E7EB),
+                    color: stepHighlighted(i)
+                        ? AppTheme.accent
+                        : const Color(0xFFE5E7EB),
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),

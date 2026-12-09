@@ -8,6 +8,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/modern_widgets.dart';
 import '../../../core/widgets/motion.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../settings/screens/settings_form_widgets.dart';
 import '../../settings/utils/permissions.dart';
 import '../services/pms_services.dart';
 import '../utils/labour_attendance_utils.dart';
@@ -89,15 +90,14 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
     final codeCtrl = TextEditingController(text: row?['code']?.toString() ?? '');
     final sortCtrl = TextEditingController(text: '${row?['sort_order'] ?? ''}');
 
-    final saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
+    ModalRoute<dynamic>? sheetRoute;
+    final saved = await showSettingsBottomSheet<bool>(
+      context,
       builder: (ctx) {
+        sheetRoute ??= ModalRoute.of(ctx);
         return Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
+          padding: AppTheme.sheetPadding(ctx),
+          child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -118,7 +118,10 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
                 const SizedBox(height: 8),
                 TextField(
                   controller: sortCtrl,
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: false,
+                    signed: false,
+                  ),
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   decoration: const InputDecoration(labelText: 'Sort order'),
                 ),
@@ -137,7 +140,7 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
                     final sort = int.tryParse(sortCtrl.text.trim());
                     if (sort != null) payload['sort_order'] = sort;
                     try {
-                      final api = context.read<PmsServices>().labour;
+                      final api = ctx.read<PmsServices>().labour;
                       if (isEdit) {
                         await api.updateTrade(idOf(row)!, payload);
                       } else {
@@ -152,15 +155,16 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
                 ),
               ],
             ),
-          ),
         );
       },
     );
 
-    nameCtrl.dispose();
-    codeCtrl.dispose();
-    sortCtrl.dispose();
-    if (saved == true) _load();
+    deferDisposeSheetControllers(sheetRoute, () {
+      nameCtrl.dispose();
+      codeCtrl.dispose();
+      sortCtrl.dispose();
+    });
+    if (saved == true && mounted) _load();
   }
 
   Future<void> _importCsv() async {
@@ -234,14 +238,6 @@ class _LabourTradesScreenState extends State<LabourTradesScreen> {
               onPressed: _importCsv,
               icon: const Icon(Icons.upload_file_rounded),
             ),
-          IconButton(
-            tooltip: 'Search',
-            onPressed: () {
-              setState(() => _search = _searchCtrl.text.trim());
-              _load();
-            },
-            icon: const Icon(Icons.search_rounded),
-          ),
         ],
       ),
       floatingActionButton: canCreate

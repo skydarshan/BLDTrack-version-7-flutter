@@ -7,8 +7,11 @@ import '../../../core/utils/client_id.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../settings/services/settings_apis.dart';
 import '../../settings/utils/permissions.dart';
 import '../services/pms_services.dart';
+import '../utils/site_user_scope.dart';
+import '../utils/task_coordinator_options.dart';
 import '../utils/constraints.dart';
 import 'project_constraints_screen.dart';
 import '../utils/site_access.dart';
@@ -17,6 +20,9 @@ import '../utils/pms_media_upload.dart';
 import '../widgets/media_widgets.dart';
 import '../widgets/pickers.dart';
 import '../widgets/pms_widgets.dart';
+import '../utils/comment_mentions.dart';
+import '../widgets/comment_body_text.dart';
+import '../widgets/comment_mention_field.dart';
 
 String _approvalStepsOf(Map<String, dynamic>? task) {
   final completion = task?['completion'];
@@ -46,7 +52,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   bool _mediaBusy = false;
   String? _mediaError;
   List<PendingFile> _pendingMedia = [];
-  List<OptionItem> _users = const [];
+  List<Map<String, dynamic>> _userRows = const [];
+  Map<String, dynamic>? _organization;
   bool _commentsLocked = false;
   String? _progressClientId;
   Map<String, dynamic>? _linked;
@@ -72,6 +79,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         api.masters.listUsers().catchError((_) => <Map<String, dynamic>>[]),
         api.tasks.listComments(widget.taskId).catchError((_) => <Map<String, dynamic>>[]),
         api.links.fetch('task', widget.taskId).catchError((_) => <String, dynamic>{}),
+        context.read<SettingsApis>().getOrganization().catchError((_) => null),
       ]);
       if (!mounted) return;
       final task = results[0] as Map<String, dynamic>;
@@ -81,7 +89,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       setState(() {
         _task = task;
         _progress = progress.items as List<Map<String, dynamic>>;
-        _users = mapToOptions(results[2] as List<Map<String, dynamic>>);
+        _userRows = results[2] as List<Map<String, dynamic>>;
+        _organization = results[5] as Map<String, dynamic>?;
         _comments = results[3] as List<Map<String, dynamic>>;
         _linked = results[4] as Map<String, dynamic>;
         _commentsLocked = commentsLocked;
@@ -147,6 +156,21 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     }
   }
 
+  List<MentionUser> _mentionCandidates() {
+    final perms = Permissions(context.read<AuthProvider>().user);
+    final siteId = resolveEntitySiteId(_task);
+    final scoped = filterUsersBySiteAccess(_userRows, siteId);
+    final base = perms.isSuperAdmin ? _userRows : scoped;
+    final maps = collectMentionCandidateMaps(
+      base,
+      _task?['coordinator'],
+      _task?['assignedMembers'] ?? _task?['assigned_members'],
+      _comments.map((c) => c['created_by']),
+      _comments.expand((c) => c['mentions'] is List ? c['mentions'] as List : const []),
+    );
+    return mapsToMentionUsers(maps);
+  }
+
   Future<void> _sendComment() async {
     if (_commentsLocked) {
       showPmsSnack(context, 'Cannot comment on a task in an archived project', error: true);
@@ -154,10 +178,11 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     }
     final text = _commentCtrl.text.trim();
     if (text.isEmpty) return;
+    final payload = prepareCommentPayload(text, _mentionCandidates());
     try {
       await context.read<PmsServices>().tasks.addComment(
         widget.taskId,
-        {'body': text},
+        payload,
       );
       if (!mounted) return;
       _commentCtrl.clear();
@@ -330,6 +355,29 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
             : <String>[];
     var memberError = '';
     final reasonCtrl = TextEditingController();
+    final siteId = resolveEntitySiteId(task);
+    List<OptionItem> coordinatorOptions() {
+      final keep = <String>[
+        if (coordinatorId != null && coordinatorId!.isNotEmpty) coordinatorId!,
+      ];
+      final scoped = filterUsersBySiteAccess(
+        _userRows,
+        siteId,
+        keepIds: keep,
+      );
+      final coordinators = filterCoordinatorUsers(scoped, _organization);
+      return mapToOptions(coordinators);
+    }
+
+    List<OptionItem> memberOptions() {
+      return mapToOptions(
+        filterUsersBySiteAccess(
+          _userRows,
+          siteId,
+          keepIds: memberIds,
+        ),
+      );
+    }
 
     final ok = await showModalBottomSheet<bool>(
       context: context,
@@ -356,8 +404,10 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                         final picked = await showOptionPicker(
                           context,
                           title: 'Coordinator',
-                          options: _users,
+                          options: coordinatorOptions(),
                           selected: coordinatorId,
+                          emptyMessage:
+                              'No eligible coordinators for this site',
                         );
                         if (picked == null) return;
                         setModal(() {
@@ -374,7 +424,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                         final picked = await showOptionPicker(
                           context,
                           title: 'Member',
-                          options: _users,
+                          options: memberOptions(),
+                          emptyMessage: 'No users assigned to this site',
                         );
                         if (picked == null) return;
                         if (memberIds.contains(picked.value)) return;
@@ -583,6 +634,24 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          IconButton(
+            tooltip: 'Add sub-task',
+            onPressed: () async {
+              final projectId = idOf(task?['project']);
+              final q = <String, String>{
+                'parent': widget.taskId,
+                if (projectId != null && projectId.isNotEmpty)
+                  'project': projectId,
+              };
+              final uri = Uri(
+                path: '/pms/tasks/new',
+                queryParameters: q,
+              );
+              final created = await context.push<bool>(uri.toString());
+              if (created == true && mounted) _load();
+            },
+            icon: const Icon(Icons.account_tree_outlined),
+          ),
           IconButton(
             tooltip: 'Edit',
             onPressed: () async {
@@ -836,25 +905,36 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                         const Text('No comments yet', style: TextStyle(color: AppTheme.muted))
                       else
                         ..._comments.map(
-                          (row) => ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(row['body']?.toString() ?? row['comment']?.toString() ?? row['text']?.toString() ?? ''),
-                            subtitle: Text(
-                              '${labelOf(row['created_by'] ?? row['user'])} · ${formatDateTime(row['createdAt'])}',
-                            ),
-                          ),
+                          (row) {
+                            final body = row['body']?.toString() ??
+                                row['comment']?.toString() ??
+                                row['text']?.toString() ??
+                                '';
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: body.isEmpty
+                                  ? const Text('—')
+                                  : CommentBodyText(
+                                      body: body,
+                                      users: _mentionCandidates(),
+                                    ),
+                              subtitle: Text(
+                                '${labelOf(row['created_by'] ?? row['user'])} · ${formatDateTime(row['createdAt'])}',
+                              ),
+                            );
+                          },
                         ),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(
-                            child: TextField(
+                            child: CommentMentionField(
                               controller: _commentCtrl,
+                              users: _mentionCandidates(),
                               enabled: !_commentsLocked,
-                              decoration: InputDecoration(
-                                hintText: _commentsLocked
-                                    ? 'Project is archived'
-                                    : 'Add a comment',
-                              ),
+                              hintText: _commentsLocked
+                                  ? 'Project is archived'
+                                  : 'Write a comment… Use @ to mention someone',
                             ),
                           ),
                           IconButton(

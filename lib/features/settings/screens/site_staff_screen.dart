@@ -5,6 +5,8 @@ import '../../../core/network/api_exception.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/widgets/sort_menu.dart';
 import '../../../core/utils/form_validation_helpers.dart';
+import '../../../core/utils/form_validators.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../pms/widgets/pickers.dart';
@@ -176,7 +178,12 @@ class _SiteStaffScreenState extends State<SiteStaffScreen> {
                     TextFormField(
                       controller: phoneCtrl,
                       keyboardType: TextInputType.phone,
-                      decoration: InputDecoration(labelText: 'Phone *', errorText: fieldErrors['phone']),
+                      inputFormatters: indiaPhoneInputFormatters,
+                      decoration: InputDecoration(
+                        labelText: 'Phone *',
+                        errorText: fieldErrors['phone'],
+                        hintText: '10-digit mobile number',
+                      ),
                     ),
                     const SizedBox(height: 8),
                     TextFormField(
@@ -197,7 +204,10 @@ class _SiteStaffScreenState extends State<SiteStaffScreen> {
                         fieldErrors.set('name', requiredText(nameCtrl.text, 'Name'));
                         fieldErrors.set('code', requiredText(codeCtrl.text, 'Employee code'));
                         fieldErrors.set('role', requiredText(roleCtrl.text, 'Role'));
-                        fieldErrors.set('phone', requiredText(phoneCtrl.text, 'Phone'));
+                        fieldErrors.set(
+                          'phone',
+                          FormValidators.indiaPhone(phoneCtrl.text, 'Phone number'),
+                        );
                         if (fieldErrors.hasErrors) {
                           setLocal(() {});
                           showPmsSnack(context, fieldErrors.messages.first, error: true);
@@ -315,26 +325,11 @@ class _SiteStaffScreenState extends State<SiteStaffScreen> {
         children: [
           Padding(
             padding: AppTheme.filterPadding,
-            child: TextField(
+            child: SettingsSearchField(
               controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _search = _searchCtrl.text.trim();
-                      _page = 1;
-                    });
-                    _load();
-                  },
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (v) {
+              onSearch: () {
                 setState(() {
-                  _search = v.trim();
+                  _search = _searchCtrl.text.trim();
                   _page = 1;
                 });
                 _load();

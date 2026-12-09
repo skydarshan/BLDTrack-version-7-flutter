@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/config/mobile_feature_flags.dart';
 import '../../core/network/api_helpers.dart';
 import '../../core/org/org_modules.dart';
+import '../../core/ui/global_fab_visibility.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/modern_widgets.dart';
 import '../../core/widgets/motion.dart';
@@ -16,6 +17,7 @@ import '../pms/utils/dpr_format.dart';
 import '../pms/utils/labour_attendance_utils.dart';
 import '../pms/utils/mobile_tab_access.dart';
 import '../settings/utils/permissions.dart';
+import '../settings/utils/user_management.dart';
 import '../ai/widgets/ai_assistant_fab_slot.dart';
 
 class AppShell extends StatelessWidget {
@@ -64,6 +66,7 @@ class AppShell extends StatelessWidget {
         path.startsWith('/pms/progress') ||
         path.startsWith('/pms/settings') ||
         path.startsWith('/pms/templates') ||
+        path.startsWith('/pms/portfolio') ||
         path.startsWith('/procurement/rc') ||
         path.startsWith('/procurement/rate-approvals') ||
         path.startsWith('/procurement/rr-status') ||
@@ -89,6 +92,9 @@ class AppShell extends StatelessWidget {
     final location = GoRouterState.of(context).uri.path;
     final tabs = _tabs(context, org);
     final index = _index(location, tabs).clamp(0, tabs.length - 1);
+    final onWorkspaceHub = isWorkspaceHubPath(location);
+    final hideGlobalFab = context.watch<GlobalFabVisibility>().hidden ||
+        shouldHideGlobalFabForPath(location);
 
     if (location == '/home' &&
         org.workspace != 'procurement' &&
@@ -99,15 +105,25 @@ class AppShell extends StatelessWidget {
     }
 
     if (org.accessibleWorkspaces.isNotEmpty &&
-        !org.canAccessWorkspace(org.workspace)) {
+        !org.canAccessWorkspace(org.workspace) &&
+        !onWorkspaceHub) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) context.go(workspaceHomePath(org.workspace));
+        if (context.mounted) {
+          context.go(
+            postAuthLandingPath(
+              organization: org.organization,
+              preferredWorkspace: org.workspace,
+              accessibleWorkspaces: org.accessibleWorkspaces,
+            ),
+          );
+        }
       });
     }
 
     // Must match ModernBottomNav: 68 bar + 12 pad + system gesture inset.
-    final navClearance =
-        80 + MediaQuery.paddingOf(context).bottom;
+    final navClearance = onWorkspaceHub
+        ? 0.0
+        : 80 + MediaQuery.paddingOf(context).bottom;
 
     return Scaffold(
       extendBody: true,
@@ -118,31 +134,34 @@ class AppShell extends StatelessWidget {
             padding: EdgeInsets.only(bottom: navClearance),
             child: child,
           ),
-          AiAssistantFabSlot(bottomInset: navClearance + 8),
+          if (!hideGlobalFab)
+            AiAssistantFabSlot(bottomInset: navClearance + 8),
         ],
       ),
-      bottomNavigationBar: ModernBottomNav(
-        selectedIndex: index,
-        onSelected: (i) {
-          final target = tabs[i].path;
-          if (location == target) return;
-          context.go(target);
-        },
-        items: [
-          for (final tab in tabs)
-            ModernNavItem(
-              label: tab.label,
-              icon: tab.iconOutlined,
-              selectedIcon: tab.iconFilled,
-              color: AppTheme.colorAt(tab.colorIndex),
-              badgeCount: switch (tab.path) {
-                '/more' => unread,
-                '/pms/approvals' => taskApprovalsBadge,
-                _ => 0,
+      bottomNavigationBar: onWorkspaceHub
+          ? null
+          : ModernBottomNav(
+              selectedIndex: index,
+              onSelected: (i) {
+                final target = tabs[i].path;
+                if (location == target) return;
+                context.go(target);
               },
+              items: [
+                for (final tab in tabs)
+                  ModernNavItem(
+                    label: tab.label,
+                    icon: tab.iconOutlined,
+                    selectedIcon: tab.iconFilled,
+                    color: AppTheme.colorAt(tab.colorIndex),
+                    badgeCount: switch (tab.path) {
+                      '/more' => unread,
+                      '/pms/approvals' => taskApprovalsBadge,
+                      _ => 0,
+                    },
+                  ),
+              ],
             ),
-        ],
-      ),
     );
   }
 }
@@ -170,34 +189,50 @@ class WorkspaceSwitcherButton extends StatelessWidget {
     final org = context.watch<OrgSession>();
     final enabled = org.accessibleWorkspaces;
     if (enabled.length < 2) return const SizedBox.shrink();
+    final path = GoRouterState.of(context).uri.path;
+    final onHub = isWorkspaceHubPath(path);
     return PopupMenuButton<String>(
-      tooltip: 'Switch workspace',
-      icon: const Icon(Icons.workspaces_rounded),
+      tooltip: 'Switch module',
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 10),
+      elevation: 10,
+      shadowColor: Colors.black.withValues(alpha: 0.12),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      color: Colors.white,
+      constraints: const BoxConstraints(minWidth: 248),
+      icon: const Icon(Icons.workspaces_rounded, size: 28),
       onSelected: (value) async {
+        if (value == workspaceHubPath) {
+          if (context.mounted) context.go(workspaceHubPath);
+          return;
+        }
+        if (!onHub && value == org.workspace) return;
         await org.setWorkspace(value);
         if (context.mounted) context.go(workspaceHomePath(value));
       },
       itemBuilder: (_) => [
+        PopupMenuItem(
+          value: workspaceHubPath,
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: _WorkspaceMenuRow(
+            icon: Icons.apps_rounded,
+            color: AppTheme.brand,
+            label: 'All modules',
+            selected: onHub,
+          ),
+        ),
+        const PopupMenuDivider(height: 8),
         for (final key in enabled)
           PopupMenuItem(
             value: key,
-            child: Row(
-              children: [
-                AppIconBadge(
-                  icon: _workspaceIcon(key),
-                  color: _workspaceColor(key),
-                  size: 32,
-                  iconSize: 16,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  workspaceLabels[key] ?? key,
-                  style: TextStyle(
-                    fontWeight: key == org.workspace ? FontWeight.w700 : FontWeight.w400,
-                    color: key == org.workspace ? AppTheme.brand : null,
-                  ),
-                ),
-              ],
+            height: 52,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: _WorkspaceMenuRow(
+              icon: _workspaceIcon(key),
+              color: _workspaceColor(key),
+              label: workspaceLabels[key] ?? key,
+              selected: !onHub && key == org.workspace,
             ),
           ),
       ],
@@ -215,6 +250,42 @@ class WorkspaceSwitcherButton extends StatelessWidget {
         'project_management' => AppTheme.accent,
         _ => AppTheme.warning,
       };
+}
+
+class _WorkspaceMenuRow extends StatelessWidget {
+  const _WorkspaceMenuRow({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.selected,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String label;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        AppIconBadge(icon: icon, color: color, size: 34, iconSize: 17),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+              fontSize: 14,
+              color: selected ? AppTheme.brand : AppTheme.primary,
+            ),
+          ),
+        ),
+        if (selected)
+          const Icon(Icons.check_circle_rounded, size: 20, color: AppTheme.brand),
+      ],
+    );
+  }
 }
 
 class UserProfileButton extends StatelessWidget {
@@ -279,7 +350,10 @@ class _ProfileSheetState extends State<_ProfileSheet> {
     final user = context.watch<AuthProvider>().user;
     final name = (user?.name ?? '').trim();
     final email = (user?.email ?? '').trim();
-    final role = (user?.displayRole ?? '').trim();
+    final role = displayRoleLabelForUi(
+      roleName: user?.roleName,
+      role: user?.role,
+    );
     final org = _organisationLabel(user?.organisation);
     final initial = name.isEmpty ? '?' : name.characters.first.toUpperCase();
     final media = MediaQuery.of(context);
@@ -311,7 +385,7 @@ class _ProfileSheetState extends State<_ProfileSheet> {
                         initial: initial,
                         name: name.isEmpty ? 'Signed in' : name,
                         email: email,
-                        role: role.isEmpty ? 'User' : role,
+                        role: role,
                         expanded: _detailsOpen,
                         onTap: () => setState(() => _detailsOpen = !_detailsOpen),
                       ),
@@ -327,7 +401,7 @@ class _ProfileSheetState extends State<_ProfileSheet> {
                                     _ProfileDetailTile(
                                       icon: Icons.badge_rounded,
                                       label: 'Role',
-                                      value: role.isEmpty ? 'User' : role,
+                                      value: role,
                                       color: AppTheme.brand,
                                     ),
                                     const SizedBox(height: 8),
@@ -696,6 +770,7 @@ class MoreHubScreen extends StatelessWidget {
     _MoreTile('Intersite Transfer', Icons.swap_horiz_rounded, '/inventory/transfers', 2, 'inventory', 'inter_site_transfer'),
     _MoreTile('Scrap', Icons.delete_sweep_rounded, '/inventory/scrap', 3, 'inventory', 'scrape_disposal'),
     _MoreTile('Projects', Icons.folder_special_rounded, '/pms/projects', 1, 'project_management', 'projects'),
+    _MoreTile('Portfolio', Icons.business_rounded, '/pms/portfolio', 12, 'project_management', 'projects'),
     _MoreTile('Tasks', Icons.task_alt_rounded, '/pms/tasks', 2, 'project_management', 'tasks'),
     _MoreTile('Templates', Icons.copy_all_rounded, '/pms/templates', 3, 'project_management', 'templates'),
     _MoreTile('Task Approvals', Icons.verified_rounded, '/pms/approvals', 4, 'project_management', 'task_progress'),
@@ -747,7 +822,8 @@ class MoreHubScreen extends StatelessWidget {
     }).toList();
 
     return Scaffold(
-      extendBody: true,
+      extendBody: false,
+      backgroundColor: AppTheme.surface,
       appBar: const ModernAppBar(
         title: 'More',
         animateTitle: true,
@@ -762,19 +838,31 @@ class MoreHubScreen extends StatelessWidget {
         itemMs: 280,
         stepMs: 24,
         scaleFrom: 0.98,
-        child: GridView.builder(
-          padding: AppTheme.pagePadding,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
-            childAspectRatio: 1.7,
-          ),
-          itemCount: visible.length,
-          itemBuilder: (context, i) => EntranceItem(
-            index: i,
-            child: PressScale(
-              child: _MoreTileButton(tile: visible[i]),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              AppTheme.spacePage,
+              AppTheme.spaceSm,
+              AppTheme.spacePage,
+              0,
+            ),
+            child: GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 1.45,
+              ),
+              itemCount: visible.length,
+              itemBuilder: (context, i) => EntranceItem(
+                index: i,
+                child: PressScale(
+                  child: _MoreTileButton(tile: visible[i]),
+                ),
+              ),
             ),
           ),
         ),

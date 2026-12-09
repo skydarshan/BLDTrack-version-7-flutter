@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/ui/legal_links.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/modern_widgets.dart';
 import '../../../core/utils/form_validators.dart';
@@ -10,6 +11,7 @@ import '../../auth/providers/auth_provider.dart';
 import '../../org/org_session.dart';
 import '../../settings/services/settings_apis.dart';
 import '../../settings/utils/permissions.dart';
+import '../../settings/utils/user_management.dart';
 import '../services/push_notification_service.dart';
 
 /// Parity with web `/dashboard/profile` — account summary, password change, shortcuts.
@@ -130,7 +132,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final perms = Permissions(user);
     final name = (user?.name ?? '').trim();
     final email = (user?.email ?? '').trim();
-    final role = (user?.displayRole ?? '').trim();
+    final role = displayRoleLabelForUi(
+      roleName: user?.roleName,
+      role: user?.role,
+    );
     final initial = name.isEmpty ? 'U' : name.characters.first.toUpperCase();
 
     return Scaffold(
@@ -185,7 +190,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            role.isEmpty ? 'User' : role,
+                            role,
                             style: AppTheme.bodySmall.copyWith(color: Colors.white.withValues(alpha: 0.9)),
                           ),
                           if (email.isNotEmpty)
@@ -243,6 +248,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ],
               ),
             ),
+            const SizedBox(height: 8),
+            const ProfileLegalSection(),
           ],
         ),
       ),

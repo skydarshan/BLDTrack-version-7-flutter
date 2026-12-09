@@ -5,6 +5,7 @@ import '../core/config/mobile_feature_flags.dart';
 import '../core/org/org_modules.dart';
 import '../features/ai/screens/ai_chat_screen.dart';
 import '../features/app/app_shell.dart';
+import '../features/app/workspace_hub_screen.dart';
 import '../features/auth/providers/auth_provider.dart';
 import '../features/auth/screens/login_screen.dart';
 import '../features/auth/screens/register_screen.dart';
@@ -29,6 +30,7 @@ import '../features/pms/screens/pms_home_screen.dart';
 import '../features/pms/screens/progress_hub_screen.dart';
 import '../features/pms/screens/quality_hub_screen.dart';
 import '../features/pms/screens/project_detail_screen.dart';
+import '../features/pms/screens/portfolio_screen.dart';
 import '../features/pms/screens/project_form_screen.dart';
 import '../features/pms/screens/projects_list_screen.dart';
 import '../features/pms/screens/task_approvals_screen.dart';
@@ -59,6 +61,12 @@ import '../features/settings/screens/vendors_screen.dart';
 
 import '../router/app_router_refresh.dart';
 
+String _landingPath(OrgSession orgSession) => postAuthLandingPath(
+      organization: orgSession.organization,
+      preferredWorkspace: orgSession.workspace,
+      accessibleWorkspaces: orgSession.accessibleWorkspaces,
+    );
+
 GoRouter createAppRouter(
   AuthProvider auth,
   OrgSession orgSession,
@@ -80,14 +88,21 @@ GoRouter createAppRouter(
       }
 
       if (status == AuthStatus.authenticated && onAuthPage) {
-        return workspaceHomePath(orgSession.workspace);
+        // Wait for org after login — otherwise landing falls back to procurement.
+        if (orgSession.organization == null) {
+          if (!orgSession.loading) {
+            orgSession.refresh();
+          }
+          return null;
+        }
+        return _landingPath(orgSession);
       }
 
       if (status == AuthStatus.authenticated) {
         final path = state.uri.path;
         final required = workspaceForPath(path);
         if (required != null && !orgSession.canAccessWorkspace(required)) {
-          return workspaceHomePath(orgSession.workspace);
+          return _landingPath(orgSession);
         }
       }
 
@@ -98,7 +113,7 @@ GoRouter createAppRouter(
       GoRoute(path: '/register', builder: (_, _) => const RegisterScreen()),
       GoRoute(
         path: '/dashboard',
-        redirect: (_, _) => workspaceHomePath(orgSession.workspace),
+        redirect: (_, __) => _landingPath(orgSession),
       ),
       GoRoute(
         path: '/ai',
@@ -111,6 +126,10 @@ GoRouter createAppRouter(
       ShellRoute(
         builder: (context, state, child) => AppShell(child: child),
         routes: [
+          GoRoute(
+            path: workspaceHubPath,
+            builder: (_, _) => const WorkspaceHubScreen(),
+          ),
           GoRoute(path: '/home', builder: (_, _) => const ProcurementHomeScreen()),
           GoRoute(path: '/more', builder: (_, _) => const MoreHubScreen()),
           GoRoute(path: '/notifications', builder: (_, _) => const NotificationsScreen()),
@@ -267,6 +286,7 @@ GoRouter createAppRouter(
             path: '/pms/dpr/:id',
             builder: (_, state) => DprDetailScreen(reportId: state.pathParameters['id']!),
           ),
+          GoRoute(path: '/pms/portfolio', builder: (_, _) => const PortfolioScreen()),
           GoRoute(path: '/pms/projects', builder: (_, _) => const ProjectsListScreen()),
           GoRoute(path: '/pms/projects/new', builder: (_, _) => const ProjectFormScreen()),
           GoRoute(
@@ -295,6 +315,7 @@ GoRouter createAppRouter(
             path: '/pms/tasks/new',
             builder: (_, state) => TaskFormScreen(
               initialProjectId: state.uri.queryParameters['project'],
+              initialParentTaskId: state.uri.queryParameters['parent'],
             ),
           ),
           GoRoute(

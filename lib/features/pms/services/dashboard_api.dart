@@ -38,4 +38,9 @@ class DashboardApi {
     );
     return unwrapDataMap(res.data);
   }
+
+  Future<Map<String, dynamic>> portfolio() async {
+    final res = await _client.get<Map<String, dynamic>>('/dashboard/portfolio');
+    return unwrapDataMap(res.data);
+  }
 }

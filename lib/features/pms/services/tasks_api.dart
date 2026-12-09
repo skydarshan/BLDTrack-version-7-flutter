@@ -1,5 +1,6 @@
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_helpers.dart';
+import '../utils/task_structure_payload.dart';
 
 class TasksApi {
   TasksApi(this._client);
@@ -36,10 +37,16 @@ class TasksApi {
     return unwrapDataMap(res.data);
   }
 
-  Future<Map<String, dynamic>> board({required String projectId}) async {
+  Future<Map<String, dynamic>> board({
+    required String projectId,
+    Map<String, dynamic>? placeFilter,
+  }) async {
     final res = await _client.get<Map<String, dynamic>>(
       '/tasks/board',
-      queryParameters: {'project': projectId},
+      queryParameters: _clean({
+        'project': projectId,
+        ...?placeFilter,
+      }),
     );
     return unwrapDataMap(res.data);
   }
@@ -63,13 +70,14 @@ class TasksApi {
     Map<String, dynamic> data, {
     List<MultipartFileEntry> files = const [],
   }) async {
+    final body = normalizeTaskWriteBody(data);
     if (files.isEmpty) {
-      final res = await _client.post<Map<String, dynamic>>('/tasks', data: data);
+      final res = await _client.post<Map<String, dynamic>>('/tasks', data: body);
       return unwrapDataMap(res.data);
     }
     final res = await _client.postMultipart<Map<String, dynamic>>(
       '/tasks',
-      payload: data,
+      payload: body,
       files: files,
     );
     return unwrapDataMap(res.data);
@@ -80,13 +88,14 @@ class TasksApi {
     Map<String, dynamic> data, {
     List<MultipartFileEntry> files = const [],
   }) async {
+    final body = normalizeTaskWriteBody(data);
     if (files.isEmpty) {
-      final res = await _client.put<Map<String, dynamic>>('/tasks/$id', data: data);
+      final res = await _client.put<Map<String, dynamic>>('/tasks/$id', data: body);
       return unwrapDataMap(res.data);
     }
     final res = await _client.putMultipart<Map<String, dynamic>>(
       '/tasks/$id',
-      payload: data,
+      payload: body,
       files: files,
     );
     return unwrapDataMap(res.data);

@@ -4,6 +4,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('humanizeApiMessage keeps backend user errors unchanged', () {
+    const raw =
+        'User with email "hiimanisharma@gmail.com" already exists in this organization';
+    expect(humanizeApiMessage(raw), raw);
+  });
+
   test('humanizeApiMessage maps Route not found to unsupported copy', () {
     expect(
       humanizeApiMessage(

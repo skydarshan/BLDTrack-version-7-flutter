@@ -11,19 +11,31 @@ import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exception.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/motion.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../org/org_session.dart';
 import '../../settings/utils/permissions.dart';
 import '../services/pms_services.dart';
-import '../utils/pms_constants.dart';
 import '../widgets/media_widgets.dart';
 import '../utils/site_access.dart';
+import '../utils/project_detail_tabs.dart';
 import '../utils/structure_access.dart';
+import '../utils/comment_mentions.dart';
+import '../utils/site_user_scope.dart';
+import '../widgets/comment_mention_field.dart';
 import 'project_constraints_screen.dart';
 import '../widgets/pms_widgets.dart';
+import '../widgets/project_activity_panel.dart';
 import 'progress_model_screen.dart';
 import 'structure_tab.dart';
+import 'tasks_list_screen.dart';
 import '../widgets/project_timeline_with_forecast.dart';
+import '../utils/project_task_navigation.dart';
+import '../widgets/project_overview_tab.dart';
+import '../widgets/project_kanban_panel.dart';
+import '../utils/project_activity_access.dart';
+import '../widgets/project_comments_section.dart';
+import '../utils/place_filter.dart';
 
 class ProjectDetailScreen extends StatefulWidget {
   const ProjectDetailScreen({
@@ -49,22 +61,31 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
   String? _error;
   Map<String, dynamic>? _overview;
   Map<String, dynamic>? _project;
-  List<Map<String, dynamic>> _tree = [];
   Map<String, dynamic>? _timeline;
   Map<String, dynamic>? _scheduleForecast;
   bool _forecastLoading = false;
   String? _forecastBusy;
   Map<String, dynamic>? _board;
+  TaskPlaceFilter _placeFilter = TaskPlaceFilter.empty;
+  Map<String, dynamic>? _criticalPath;
+  Map<String, dynamic>? _baselineVariance;
+  String? _ganttTabError;
+  bool _ganttTabBusy = false;
   bool _mediaBusy = false;
   String? _mediaError;
   List<PendingFile> _pendingMedia = [];
   List<Map<String, dynamic>> _comments = [];
+  List<Map<String, dynamic>> _mentionUserRows = const [];
   String? _commentsError;
   bool _commentBusy = false;
+  List<Map<String, dynamic>> _historyRows = [];
+  bool _historyLoading = false;
+  String? _historyError;
   final _commentCtrl = TextEditingController();
   Map<String, dynamic>? _importPreview;
   bool _importing = false;
   final _jsonCtrl = TextEditingController();
+  int _taskPaneRevision = 0;
 
   @override
   void initState() {
@@ -75,25 +96,45 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
   void _handleTab() {
     final tabs = _tabs;
     if (tabs == null || tabs.indexIsChanging) return;
+    setState(() {});
     _onTab(tabs.index);
+  }
+
+  bool _canAddTask() {
+    final org = context.read<OrgSession>();
+    final perms = Permissions(context.read<AuthProvider>().user);
+    final archived = _project?['status']?.toString() == 'archived';
+    return projectTasksTabEnabled(org, perms) &&
+        (perms.can('task', 'create') || perms.isSuperAdmin) &&
+        !archived;
+  }
+
+  bool _showAddTaskFab() {
+    if (!_canAddTask()) return false;
+    final kinds = _currentTabs();
+    final index = _tabs?.index ?? 0;
+    if (index < 0 || index >= kinds.length) return false;
+    final kind = kinds[index];
+    return kind == ProjectDetailTab.taskList || kind == ProjectDetailTab.kanban;
+  }
+
+  Future<void> _openAddTask() async {
+    final created = await openNewProjectTask(context, widget.projectId);
+    if (created != true || !mounted) return;
+    setState(() => _taskPaneRevision++);
+    await _loadCore();
+  }
+
+  void _openTaskListTab() {
+    final i = indexOfProjectDetailTab(_currentTabs(), ProjectDetailTab.taskList);
+    if (i == null || _tabs == null) return;
+    _tabs!.animateTo(i);
   }
 
   bool _showStructure() {
     final org = context.read<OrgSession>();
     final perms = Permissions(context.read<AuthProvider>().user);
     return showStructureEditor(org, perms);
-  }
-
-  bool _showProgressModel() {
-    final org = context.read<OrgSession>();
-    final perms = Permissions(context.read<AuthProvider>().user);
-    return showProgressModelTab(org, perms);
-  }
-
-  bool _showConstraints() {
-    final org = context.read<OrgSession>();
-    final perms = Permissions(context.read<AuthProvider>().user);
-    return canSeeProjectConstraints(org, perms);
   }
 
   void _fail(ApiException e) {
@@ -109,29 +150,17 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
     showPmsSnack(context, e.message, error: true);
   }
 
-  int _tabCount() {
-    var length = 7;
-    if (_showStructure()) length += 1;
-    if (_showConstraints()) length += 1;
-    if (_showProgressModel()) length += 1;
-    return length;
-  }
-
-  /// Constraints sits with Structure, before Progress Model. The first seven tabs stay put.
-  int? _constraintsTabIndex() {
-    if (!_showConstraints()) return null;
-    var index = 7;
-    if (_showStructure()) index += 1;
-    return index;
-  }
-
-  int? _structureTabIndex() {
-    if (!_showStructure()) return null;
-    return 7;
+  List<ProjectDetailTab> _currentTabs() {
+    final archived = _project?['status']?.toString() == 'archived';
+    return visibleProjectDetailTabs(
+      org: context.read<OrgSession>(),
+      perms: Permissions(context.read<AuthProvider>().user),
+      archived: archived,
+    );
   }
 
   void _syncTabs() {
-    final length = _tabCount();
+    final length = _currentTabs().length;
     final current = _tabs;
     if (current != null && current.length == length) return;
     final index = current == null ? 0 : current.index.clamp(0, length - 1);
@@ -147,7 +176,10 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
 
   void _openInitialTab(TabController controller) {
     if (_openedInitialTab || widget.initialTab != 'constraints') return;
-    final index = _constraintsTabIndex();
+    final index = indexOfProjectDetailTab(
+      _currentTabs(),
+      ProjectDetailTab.constraints,
+    );
     if (index == null || index >= controller.length) return;
     _openedInitialTab = true;
     if (controller.index == index) return;
@@ -182,11 +214,13 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
       final results = await Future.wait([
         api.dashboard.pmsProject(widget.projectId),
         api.projects.getById(widget.projectId),
+        api.masters.listUsers().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       if (!mounted) return;
       setState(() {
-        _overview = results[0];
-        _project = results[1];
+        _overview = results[0] as Map<String, dynamic>;
+        _project = results[1] as Map<String, dynamic>;
+        _mentionUserRows = results[2] as List<Map<String, dynamic>>;
         _loading = false;
         _noAccess = false;
         _error = null;
@@ -209,21 +243,96 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
   }
 
   Future<void> _onTab(int index) async {
+    final kinds = _currentTabs();
+    if (index < 0 || index >= kinds.length) return;
+    final kind = kinds[index];
     final api = context.read<PmsServices>();
     try {
-      if (index == 1) {
+      if (kind == ProjectDetailTab.overview) {
         await _loadComments();
-      } else if (index == 3) {
-        final tree = await api.projects.getTaskTree(widget.projectId);
-        if (mounted) setState(() => _tree = tree);
-      } else if (index == 4) {
-        final timeline = await api.projects.getTaskTimeline(widget.projectId);
-        if (mounted) setState(() => _timeline = timeline);
-        await _loadScheduleForecast();
-      } else if (index == 5) {
-        final board = await api.tasks.board(projectId: widget.projectId);
-        if (mounted) setState(() => _board = board);
+      } else if (kind == ProjectDetailTab.gantt) {
+        await _loadGanttTab(api);
+      } else if (kind == ProjectDetailTab.kanban) {
+        await _loadKanbanTab(api);
       }
+    } on ApiException catch (e) {
+      _fail(e);
+    }
+  }
+
+  Future<void> _reloadTab(ProjectDetailTab kind) async {
+    final index = indexOfProjectDetailTab(_currentTabs(), kind);
+    if (index != null) await _onTab(index);
+  }
+
+  Future<void> _loadGanttTab(PmsServices api) async {
+    setState(() {
+      _ganttTabBusy = true;
+      _ganttTabError = null;
+    });
+    try {
+      final query = placeFilterQuery(_placeFilter);
+      final timeline = await api.projects.getTaskTimeline(
+        widget.projectId,
+        placeFilter: query.isEmpty ? null : query,
+      );
+      Map<String, dynamic>? critical;
+      Map<String, dynamic>? variance;
+      try {
+        critical = await api.projects.getCriticalPath(widget.projectId);
+      } on ApiException {
+        critical = null;
+      }
+      try {
+        variance = await api.projects.baselineVariance(widget.projectId);
+      } on ApiException {
+        variance = null;
+      }
+      if (!mounted) return;
+      setState(() {
+        _timeline = timeline;
+        _criticalPath = critical;
+        _baselineVariance = variance;
+        _ganttTabBusy = false;
+      });
+      await _loadScheduleForecast();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _ganttTabBusy = false;
+        _ganttTabError = e.message;
+      });
+    }
+  }
+
+  Future<void> _loadKanbanTab(PmsServices api) async {
+    final board = await api.tasks.board(projectId: widget.projectId);
+    if (mounted) setState(() => _board = board);
+  }
+
+  Future<void> _onPlaceFilterChanged(TaskPlaceFilter next) async {
+    setState(() => _placeFilter = next);
+    final kinds = _currentTabs();
+    final index = _tabs?.index ?? 0;
+    if (index < 0 || index >= kinds.length) return;
+    final kind = kinds[index];
+    if (kind != ProjectDetailTab.gantt) return;
+    final api = context.read<PmsServices>();
+    try {
+      await _loadGanttTab(api);
+    } on ApiException catch (e) {
+      _fail(e);
+    }
+  }
+
+  Future<void> _takeBaseline() async {
+    try {
+      await context.read<PmsServices>().projects.takeBaseline(widget.projectId);
+      if (!mounted) return;
+      showPmsSnack(context, 'Schedule baseline taken');
+      final variance =
+          await context.read<PmsServices>().projects.baselineVariance(widget.projectId);
+      if (mounted) setState(() => _baselineVariance = variance);
     } on ApiException catch (e) {
       _fail(e);
     }
@@ -239,10 +348,9 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
         _scheduleForecast = data;
         _forecastLoading = false;
       });
-    } on ApiException catch (e) {
+    } on ApiException {
       if (!mounted) return;
       setState(() => _forecastLoading = false);
-      _fail(e);
     } catch (_) {
       if (mounted) setState(() => _forecastLoading = false);
     }
@@ -260,7 +368,10 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
         _scheduleForecast = data;
         _forecastBusy = null;
       });
-      final timeline = await context.read<PmsServices>().projects.getTaskTimeline(widget.projectId);
+      final timeline = await context.read<PmsServices>().projects.getTaskTimeline(
+            widget.projectId,
+            placeFilter: placeFilterQuery(_placeFilter),
+          );
       if (mounted) setState(() => _timeline = timeline);
       if (mounted) showPmsSnack(context, 'Schedule estimates refreshed');
     } on ApiException catch (e) {
@@ -285,7 +396,10 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
         _forecastBusy = null;
       });
       clear();
-      final timeline = await context.read<PmsServices>().projects.getTaskTimeline(widget.projectId);
+      final timeline = await context.read<PmsServices>().projects.getTaskTimeline(
+            widget.projectId,
+            placeFilter: placeFilterQuery(_placeFilter),
+          );
       if (mounted) setState(() => _timeline = timeline);
       if (mounted) showPmsSnack(context, 'Accepted ${taskIds.length} estimate(s) into plan');
     } on ApiException catch (e) {
@@ -318,10 +432,101 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
     }
   }
 
+  Future<void> _loadHistory() async {
+    setState(() {
+      _historyLoading = true;
+      _historyError = null;
+    });
+    try {
+      final rows = await context
+          .read<PmsServices>()
+          .projects
+          .getAudit(widget.projectId, limit: 100);
+      if (!mounted) return;
+      setState(() {
+        _historyRows = rows;
+        _historyLoading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _historyLoading = false;
+        _historyError = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _historyLoading = false;
+        _historyError = e.toString();
+      });
+    }
+  }
+
+  void _onActivitySubTab(int index) {
+    if (index == 2 && !_historyLoading && _historyRows.isEmpty && _historyError == null) {
+      _loadHistory();
+    }
+  }
+
   bool _ownsComment(Map<String, dynamic> row) {
     final me = context.read<AuthProvider>().user?.id;
     if (me == null || me.isEmpty) return false;
     return idOf(row['created_by']) == me;
+  }
+
+  bool _canManageComment(Map<String, dynamic> row) {
+    if (Permissions(context.read<AuthProvider>().user).isSuperAdmin) {
+      return true;
+    }
+    return _ownsComment(row);
+  }
+
+  ProjectActivityAccess _activityAccess() {
+    return ProjectActivityAccess.evaluate(
+      _project,
+      context.read<AuthProvider>().user,
+    );
+  }
+
+  List<MentionUser> _mentionCandidates() {
+    final perms = Permissions(context.read<AuthProvider>().user);
+    final siteId = resolveEntitySiteId(_project);
+    List<Map<String, dynamic>> base;
+    if (perms.isSuperAdmin) {
+      base = _mentionUserRows;
+    } else if (siteId != null && siteId.isNotEmpty) {
+      base = filterUsersBySiteAccess(_mentionUserRows, siteId);
+    } else {
+      final assignees = collectProjectAssigneeIds(_project).toSet();
+      base = _mentionUserRows
+          .where((u) {
+            final id = idOf(u);
+            return id != null && assignees.contains(id);
+          })
+          .toList();
+    }
+    final site = _project?['site'];
+    final maps = collectMentionCandidateMaps(
+      base,
+      _project?['project_manager'],
+      _project?['project_lead'],
+      _project?['default_coordinator'],
+      _project?['created_by'],
+      site is Map ? site['project_manager'] : null,
+      site is Map ? site['project_director'] : null,
+      _comments.map((c) => c['created_by']),
+      _comments.expand((c) => c['mentions'] is List ? c['mentions'] as List : const []),
+    );
+    return mapsToMentionUsers(maps);
+  }
+
+  String _authInitial() {
+    final user = context.read<AuthProvider>().user;
+    final name = user?.name.trim() ?? '';
+    if (name.isNotEmpty) return name[0].toUpperCase();
+    final email = user?.email.trim() ?? '';
+    if (email.isNotEmpty) return email[0].toUpperCase();
+    return '?';
   }
 
   Future<void> _sendComment() async {
@@ -330,9 +535,10 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
       showPmsSnack(context, 'Enter a comment', error: true);
       return;
     }
+    final payload = prepareCommentPayload(text, _mentionCandidates());
     setState(() => _commentBusy = true);
     try {
-      await context.read<PmsServices>().projects.addComment(widget.projectId, {'body': text});
+      await context.read<PmsServices>().projects.addComment(widget.projectId, payload);
       if (!mounted) return;
       _commentCtrl.clear();
       await _loadComments();
@@ -346,16 +552,23 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
   Future<void> _editComment(Map<String, dynamic> row) async {
     final id = idOf(row);
     if (id == null) return;
-    final ctrl = TextEditingController(text: row['body']?.toString() ?? '');
+    final mentionUsers = _mentionCandidates();
+    final ctrl = TextEditingController(
+      text: decodeMentionPlainText(row['body']?.toString() ?? ''),
+    );
     final saved = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Edit comment'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 4,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Comment'),
+        content: SingleChildScrollView(
+          child: CommentMentionField(
+            controller: ctrl,
+            users: mentionUsers,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 6,
+            hintText: 'Comment — use @ to mention',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -372,7 +585,8 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
     }
     setState(() => _commentBusy = true);
     try {
-      await context.read<PmsServices>().projects.updateComment(widget.projectId, id, {'body': saved});
+      final payload = prepareCommentPayload(saved, mentionUsers);
+      await context.read<PmsServices>().projects.updateComment(widget.projectId, id, payload);
       if (!mounted) return;
       await _loadComments();
     } on ApiException catch (e) {
@@ -566,8 +780,11 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
       if (!mounted) return;
       showPmsSnack(context, 'Tasks imported');
       setState(() => _importPreview = null);
-      _tabs?.index = 2;
-      await _onTab(2);
+      final taskIdx = indexOfProjectDetailTab(_currentTabs(), ProjectDetailTab.taskList);
+      if (taskIdx != null) {
+        _tabs?.index = taskIdx;
+        await _onTab(taskIdx);
+      }
     } on ApiException catch (e) {
       _fail(e);
     } finally {
@@ -708,7 +925,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
       await context.read<PmsServices>().tasks.update(id, {'status': status});
       if (!mounted) return;
       showPmsSnack(context, 'Status updated');
-      await _onTab(4);
+      await _reloadTab(ProjectDetailTab.kanban);
     } on ApiException catch (e) {
       _fail(e);
     }
@@ -761,36 +978,173 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
     }
   }
 
+  Widget _buildTabPane(
+    ProjectDetailTab kind, {
+    required Map<String, dynamic>? project,
+    required bool showStructure,
+    required bool canCreateStructure,
+    required int? progressIndex,
+    required int? structureIndex,
+  }) {
+    final archived = project?['status']?.toString() == 'archived';
+    switch (kind) {
+      case ProjectDetailTab.overview:
+        return ProjectOverviewTab(
+          projectId: widget.projectId,
+          project: project,
+          overview: _overview,
+          onOpenTaskList: projectTasksTabEnabled(
+                context.read<OrgSession>(),
+                Permissions(context.read<AuthProvider>().user),
+              )
+              ? _openTaskListTab
+              : null,
+          activity: ProjectActivityPanel(
+            commentsCount: _comments.length,
+            onSubTabChanged: _onActivitySubTab,
+            commentsChild: Builder(
+              builder: (ctx) {
+                final access = _activityAccess();
+                return ProjectCommentsSection(
+                  comments: _comments,
+                  mentionUsers: _mentionCandidates(),
+                  controller: _commentCtrl,
+                  busy: _commentBusy,
+                  canComment: access.canContribute && !archived,
+                  restrictedMessage: archived
+                      ? projectActivityRestrictedMessage(
+                          ProjectActivityBlockReason.archived,
+                        )
+                      : projectActivityRestrictedMessage(access.reason),
+                  authInitial: _authInitial(),
+                  error: _commentsError,
+                  onRetry: _loadComments,
+                  owns: _canManageComment,
+                  onSend: _sendComment,
+                  onEdit: _editComment,
+                  onDelete: _deleteComment,
+                );
+              },
+            ),
+            galleryChild: _MediaTab(
+              project: project ?? const {},
+              pending: _pendingMedia,
+              busy: _mediaBusy,
+              error: _mediaError,
+              onPendingChanged: (v) => setState(() => _pendingMedia = v),
+              onUpload: _uploadMedia,
+              onRemove: _removeMedia,
+            ),
+            historyChild: _ActivityHistoryTab(
+              rows: _historyRows,
+              loading: _historyLoading,
+              error: _historyError,
+              onRetry: _loadHistory,
+            ),
+          ),
+        );
+      case ProjectDetailTab.taskList:
+        return TasksListScreen(
+          key: ValueKey('project-tasks-${widget.projectId}-$_taskPaneRevision'),
+          fixedProjectId: widget.projectId,
+          fixedProjectLabel:
+              _project?['project_name']?.toString() ?? labelOf(_project),
+          canAddTask: _canAddTask(),
+          onAddTask: _openAddTask,
+        );
+      case ProjectDetailTab.gantt:
+        return ProjectTimelineWithForecast(
+          projectId: widget.projectId,
+          placeFilter: _placeFilter,
+          onPlaceFilterChanged: _onPlaceFilterChanged,
+          timeline: _timeline,
+          forecast: _scheduleForecast,
+          forecastBusy: _forecastBusy,
+          forecastLoading: _forecastLoading,
+          archived: archived,
+          filtered: _placeFilter.isActive,
+          criticalPath: _criticalPath,
+          baseline: _baselineVariance,
+          onTakeBaseline: _takeBaseline,
+          timelineBusy: _ganttTabBusy,
+          timelineError: _ganttTabError,
+          onRefresh: _refreshScheduleEstimates,
+          onAccept: _acceptScheduleEstimates,
+          onReloadForecast: _loadScheduleForecast,
+        );
+      case ProjectDetailTab.kanban:
+        return ProjectKanbanPanel(
+          board: _board,
+          onOpen: (id) => context.push('/pms/tasks/$id'),
+          onChangeStatus: _changeBoardTaskStatus,
+        );
+      case ProjectDetailTab.import:
+        return _ImportTab(
+          jsonCtrl: _jsonCtrl,
+          preview: _importPreview,
+          importing: _importing,
+          onPickFile: () => _pickImportFile(dryRun: true),
+          onJsonPreview: _jsonImportPreview,
+          onCommit: _commitImport,
+          onExport: _exportTasks,
+          onTemplate: _downloadImportTemplate,
+        );
+      case ProjectDetailTab.structure:
+        return StructureTab(projectId: widget.projectId);
+      case ProjectDetailTab.constraints:
+        return PrimaryScrollController.none(
+          child: ProjectConstraintsPanel(
+            projectId: widget.projectId,
+            openId: widget.openConstraintId,
+            fill: true,
+            scrollableTab: true,
+          ),
+        );
+      case ProjectDetailTab.progressModel:
+        return ProgressModelView(
+          projectId: widget.projectId,
+          tabController: _tabs,
+          tabIndex: progressIndex ?? 0,
+          canCreateStructure: canCreateStructure,
+          canOpenStructure: showStructure,
+          onOpenStructure: structureIndex != null
+              ? () => _tabs?.animateTo(structureIndex)
+              : null,
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     context.watch<OrgSession>();
     context.watch<AuthProvider>();
+    final tabKinds = _currentTabs();
     final showStructure = _showStructure();
-    final showConstraints = _showConstraints();
-    final showProgress = _showProgressModel();
-    final progressIndex = 7 + (showStructure ? 1 : 0) + (showConstraints ? 1 : 0);
     final perms = Permissions(context.watch<AuthProvider>().user);
     final canCreateStructure =
         showStructure && canStructureAction(perms, 'create');
-    final structureTab = _structureTabIndex();
+    final progressIndex =
+        indexOfProjectDetailTab(tabKinds, ProjectDetailTab.progressModel);
+    final structureIndex =
+        indexOfProjectDetailTab(tabKinds, ProjectDetailTab.structure);
     final project = _project ??
         ((_overview?['project'] is Map)
             ? Map<String, dynamic>.from(_overview!['project'] as Map)
             : null);
     final title = project?['project_name']?.toString() ?? 'Project';
-    final topTasks = (_overview?['top_tasks'] is List)
-        ? (_overview!['top_tasks'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList()
-        : ((_overview?['tasks'] is List)
-            ? (_overview!['tasks'] as List)
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList()
-            : <Map<String, dynamic>>[]);
+    final showAddTaskFab = _showAddTaskFab();
 
     return Scaffold(
+      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
+      floatingActionButton: showAddTaskFab
+          ? PressScale(
+              child: FloatingActionButton(
+                tooltip: 'Add task',
+                onPressed: _openAddTask,
+                child: const Icon(Icons.add),
+              ),
+            )
+          : null,
       appBar: AppBar(
         title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
@@ -842,16 +1196,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
           controller: _tabs!,
           isScrollable: true,
           tabs: [
-            const Tab(text: 'Overview'),
-            const Tab(text: 'Comments'),
-            const Tab(text: 'Media'),
-            const Tab(text: 'Hierarchy'),
-            const Tab(text: 'Timeline'),
-            const Tab(text: 'Board'),
-            const Tab(text: 'Import'),
-            if (showStructure) const Tab(text: 'Structure'),
-            if (showConstraints) const Tab(text: 'Constraints'),
-            if (showProgress) const Tab(text: 'Progress Model'),
+            for (final kind in tabKinds) Tab(text: projectDetailTabLabel(kind)),
           ],
         ),
       ),
@@ -867,82 +1212,14 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
               : TabBarView(
                   controller: _tabs!,
                   children: [
-                    _OverviewTab(
-                      project: project,
-                      overview: _overview,
-                      topTasks: topTasks,
-                      onOpenTask: (id) => context.push('/pms/tasks/$id'),
-                    ),
-                    _CommentsTab(
-                      comments: _comments,
-                      error: _commentsError,
-                      busy: _commentBusy,
-                      archived: project?['status']?.toString() == 'archived',
-                      controller: _commentCtrl,
-                      owns: _ownsComment,
-                      onSend: _sendComment,
-                      onEdit: _editComment,
-                      onDelete: _deleteComment,
-                      onRetry: _loadComments,
-                    ),
-                    _MediaTab(
-                      project: project ?? const {},
-                      pending: _pendingMedia,
-                      busy: _mediaBusy,
-                      error: _mediaError,
-                      onPendingChanged: (v) => setState(() => _pendingMedia = v),
-                      onUpload: _uploadMedia,
-                      onRemove: _removeMedia,
-                    ),
-                    _HierarchyTab(
-                      nodes: _tree,
-                      onOpen: (id) => context.push('/pms/tasks/$id'),
-                    ),
-                    ProjectTimelineWithForecast(
-                      timeline: _timeline,
-                      forecast: _scheduleForecast,
-                      forecastBusy: _forecastBusy,
-                      forecastLoading: _forecastLoading,
-                      archived: project?['status']?.toString() == 'archived',
-                      onRefresh: _refreshScheduleEstimates,
-                      onAccept: _acceptScheduleEstimates,
-                      onReloadForecast: _loadScheduleForecast,
-                    ),
-                    _BoardTab(
-                      board: _board,
-                      onOpen: (id) => context.push('/pms/tasks/$id'),
-                      onChangeStatus: _changeBoardTaskStatus,
-                    ),
-                    _ImportTab(
-                      jsonCtrl: _jsonCtrl,
-                      preview: _importPreview,
-                      importing: _importing,
-                      onPickFile: () => _pickImportFile(dryRun: true),
-                      onJsonPreview: _jsonImportPreview,
-                      onCommit: _commitImport,
-                      onExport: _exportTasks,
-                      onTemplate: _downloadImportTemplate,
-                    ),
-                    if (showStructure) StructureTab(projectId: widget.projectId),
-                    if (showConstraints)
-                      PrimaryScrollController.none(
-                        child: ProjectConstraintsPanel(
-                          projectId: widget.projectId,
-                          openId: widget.openConstraintId,
-                          fill: true,
-                          scrollableTab: true,
-                        ),
-                      ),
-                    if (showProgress)
-                      ProgressModelView(
-                        projectId: widget.projectId,
-                        tabController: _tabs,
-                        tabIndex: progressIndex,
+                    for (final kind in tabKinds)
+                      _buildTabPane(
+                        kind,
+                        project: project,
+                        showStructure: showStructure,
                         canCreateStructure: canCreateStructure,
-                        canOpenStructure: showStructure,
-                        onOpenStructure: structureTab != null
-                            ? () => _tabs?.animateTo(structureTab)
-                            : null,
+                        progressIndex: progressIndex,
+                        structureIndex: structureIndex,
                       ),
                   ],
                 ),
@@ -950,217 +1227,66 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
   }
 }
 
-class _OverviewTab extends StatelessWidget {
-  const _OverviewTab({
-    required this.project,
-    required this.overview,
-    required this.topTasks,
-    required this.onOpenTask,
-  });
-
-  final Map<String, dynamic>? project;
-  final Map<String, dynamic>? overview;
-  final List<Map<String, dynamic>> topTasks;
-  final ValueChanged<String> onOpenTask;
-
-  @override
-  Widget build(BuildContext context) {
-    final counts = (overview?['tasks'] is Map)
-        ? Map<String, dynamic>.from(overview!['tasks'] as Map)
-        : (overview?['task_counts'] is Map)
-            ? Map<String, dynamic>.from(overview!['task_counts'] as Map)
-            : const <String, dynamic>{};
-    return ListView(
-      padding: AppTheme.formPadding,
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    StatusChip(status: project?['status']?.toString()),
-                    const SizedBox(width: 8),
-                    PriorityChip(priority: project?['priority']?.toString()),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(project?['description']?.toString() ?? 'No description'),
-                const SizedBox(height: 12),
-                Text(
-                  'Site: ${labelOf(project?['site'])}',
-                  style: const TextStyle(color: AppTheme.muted),
-                ),
-                Text(
-                  'Planned: ${formatDate(project?['timeline']?['start_date'])} → ${formatDate(project?['timeline']?['end_date'])}',
-                  style: const TextStyle(color: AppTheme.muted),
-                ),
-                Text(
-                  'Actual: ${formatDate(project?['timeline']?['actual_start_date'])} → ${formatDate(project?['timeline']?['actual_end_date'])}',
-                  style: const TextStyle(color: AppTheme.muted),
-                ),
-                Text(
-                  'Manager: ${labelOf(project?['project_manager'])}',
-                  style: const TextStyle(color: AppTheme.muted),
-                ),
-                Text(
-                  'Coordinator: ${labelOf(project?['default_coordinator'])}',
-                  style: const TextStyle(color: AppTheme.muted),
-                ),
-                if (counts.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final e in counts.entries)
-                        if (e.value is! Map)
-                          Chip(label: Text('${statusLabel(e.key)}: ${e.value}')),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        const Text(
-          'Top tasks',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-        ),
-        const SizedBox(height: 8),
-        if (topTasks.isEmpty)
-          const EmptyState(message: 'No tasks yet')
-        else
-          ...topTasks.map((t) {
-            final id = idOf(t);
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                title: Text(t['title']?.toString() ?? 'Task'),
-                subtitle: Text('${t['current_progress'] ?? 0}%'),
-                trailing: StatusChip(status: t['status']?.toString()),
-                onTap: id == null ? null : () => onOpenTask(id),
-              ),
-            );
-          }),
-      ],
-    );
-  }
-}
-
-class _CommentsTab extends StatelessWidget {
-  const _CommentsTab({
-    required this.comments,
+class _ActivityHistoryTab extends StatelessWidget {
+  const _ActivityHistoryTab({
+    required this.rows,
+    required this.loading,
     required this.error,
-    required this.busy,
-    required this.archived,
-    required this.controller,
-    required this.owns,
-    required this.onSend,
-    required this.onEdit,
-    required this.onDelete,
     required this.onRetry,
   });
 
-  final List<Map<String, dynamic>> comments;
+  final List<Map<String, dynamic>> rows;
+  final bool loading;
   final String? error;
-  final bool busy;
-  final bool archived;
-  final TextEditingController controller;
-  final bool Function(Map<String, dynamic> row) owns;
-  final VoidCallback onSend;
-  final ValueChanged<Map<String, dynamic>> onEdit;
-  final ValueChanged<Map<String, dynamic>> onDelete;
   final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
+    if (loading && rows.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (error != null && rows.isEmpty) {
+      return ListView(
+        padding: AppTheme.formPadding,
+        children: [
+          ErrorBanner(message: error!, onRetry: onRetry),
+        ],
+      );
+    }
+    if (rows.isEmpty) {
+      return const Center(child: EmptyState(message: 'No history yet'));
+    }
+    final sorted = [...rows];
+    sorted.sort((a, b) {
+      final ad = DateTime.tryParse('${a['createdAt'] ?? a['timestamp'] ?? ''}');
+      final bd = DateTime.tryParse('${b['createdAt'] ?? b['timestamp'] ?? ''}');
+      if (ad == null && bd == null) return 0;
+      if (ad == null) return 1;
+      if (bd == null) return -1;
+      return bd.compareTo(ad);
+    });
+    return ListView.separated(
       padding: AppTheme.formPadding,
-      children: [
-        if (error != null) ErrorBanner(message: error!, onRetry: onRetry),
-        if (comments.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 12),
-            child: Text('No comments yet', style: TextStyle(color: AppTheme.muted)),
-          )
-        else
-          ...comments.map((row) {
-            final mine = owns(row);
-            final photos = row['photos'] is List ? row['photos'] as List : const [];
-            final body = row['body']?.toString().trim() ?? '';
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                title: Text(body.isEmpty ? 'Photo comment' : body),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${labelOf(row['created_by'])} · ${formatDateTime(row['updatedAt'] ?? row['createdAt'])}',
-                    ),
-                    for (final photo in photos)
-                      if (attachmentUrl(photo).isNotEmpty)
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            padding: EdgeInsets.zero,
-                            minimumSize: const Size(0, 32),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          onPressed: () => openAttachment(context, attachmentUrl(photo)),
-                          child: Text(attachmentName(photo)),
-                        ),
-                  ],
-                ),
-                isThreeLine: photos.isNotEmpty,
-                trailing: mine
-                    ? PopupMenuButton<String>(
-                        enabled: !busy,
-                        onSelected: (value) {
-                          if (value == 'edit') onEdit(row);
-                          if (value == 'delete') onDelete(row);
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'edit', child: Text('Edit')),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete', style: TextStyle(color: AppTheme.danger)),
-                          ),
-                        ],
-                      )
-                    : null,
-              ),
-            );
-          }),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: !archived && !busy,
-                minLines: 1,
-                maxLines: 4,
-                decoration: InputDecoration(
-                  hintText: archived ? 'Project is archived' : 'Add a comment',
-                ),
-              ),
-            ),
-            IconButton(
-              onPressed: archived || busy ? null : onSend,
-              icon: busy
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.send),
-            ),
-          ],
-        ),
-      ],
+      itemCount: sorted.length,
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (_, i) {
+        final row = sorted[i];
+        return ListTile(
+          dense: true,
+          title: Text(
+            row['action']?.toString() ?? row['event']?.toString() ?? 'Change',
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+          ),
+          subtitle: Text(
+            [
+              labelOf(row['actor'] ?? row['user']),
+              formatDateTime(row['createdAt'] ?? row['timestamp']),
+              if (row['reason'] != null) row['reason'].toString(),
+            ].where((s) => s.isNotEmpty && s != '—').join(' · '),
+            style: const TextStyle(fontSize: 12, color: AppTheme.muted),
+          ),
+        );
+      },
     );
   }
 }
@@ -1204,282 +1330,6 @@ class _MediaTab extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         MediaListPanel(entity: project, onRemove: onRemove, busy: busy),
-      ],
-    );
-  }
-}
-
-class _HierarchyTab extends StatelessWidget {
-  const _HierarchyTab({required this.nodes, required this.onOpen});
-
-  final List<Map<String, dynamic>> nodes;
-  final ValueChanged<String> onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    if (nodes.isEmpty) {
-      return const EmptyState(message: 'No task hierarchy');
-    }
-    return ListView(
-      padding: AppTheme.formPadding,
-      children: [
-        for (final n in nodes) _TreeNode(node: n, depth: 0, onOpen: onOpen),
-      ],
-    );
-  }
-}
-
-class _TreeNode extends StatefulWidget {
-  const _TreeNode({
-    required this.node,
-    required this.depth,
-    required this.onOpen,
-  });
-
-  final Map<String, dynamic> node;
-  final int depth;
-  final ValueChanged<String> onOpen;
-
-  @override
-  State<_TreeNode> createState() => _TreeNodeState();
-}
-
-class _TreeNodeState extends State<_TreeNode> {
-  bool _expanded = true;
-
-  @override
-  Widget build(BuildContext context) {
-    final children = (widget.node['children'] is List)
-        ? (widget.node['children'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList()
-        : <Map<String, dynamic>>[];
-    final id = idOf(widget.node);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ListTile(
-          contentPadding: EdgeInsets.only(left: widget.depth * 16.0),
-          leading: children.isEmpty
-              ? const SizedBox(width: 24)
-              : IconButton(
-                  icon: Icon(_expanded ? Icons.expand_more : Icons.chevron_right),
-                  onPressed: () => setState(() => _expanded = !_expanded),
-                ),
-          title: Text(widget.node['title']?.toString() ?? 'Task'),
-          subtitle: Text('${widget.node['current_progress'] ?? 0}%'),
-          trailing: StatusChip(status: widget.node['status']?.toString()),
-          onTap: id == null ? null : () => widget.onOpen(id),
-        ),
-        if (_expanded)
-          for (final c in children)
-            _TreeNode(node: c, depth: widget.depth + 1, onOpen: widget.onOpen),
-      ],
-    );
-  }
-}
-
-class _TimelineTab extends StatelessWidget {
-  const _TimelineTab({required this.timeline});
-
-  final Map<String, dynamic>? timeline;
-
-  @override
-  Widget build(BuildContext context) {
-    final tasks = (timeline?['tasks'] is List)
-        ? (timeline!['tasks'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList()
-        : <Map<String, dynamic>>[];
-    if (tasks.isEmpty) {
-      return const EmptyState(message: 'No timeline data');
-    }
-
-    DateTime? min;
-    DateTime? max;
-    for (final t in tasks) {
-      final s = DateTime.tryParse('${t['start_date'] ?? ''}');
-      final e = DateTime.tryParse('${t['due_date'] ?? t['end_date'] ?? ''}');
-      if (s != null && (min == null || s.isBefore(min))) min = s;
-      if (e != null && (max == null || e.isAfter(max))) max = e;
-      if (s != null && (max == null || s.isAfter(max))) max = s;
-      if (e != null && (min == null || e.isBefore(min))) min = e;
-    }
-    final span = (min != null && max != null)
-        ? max.difference(min).inDays.clamp(1, 36500)
-        : 1;
-
-    return ListView.builder(
-      padding: AppTheme.formPadding,
-      itemCount: tasks.length,
-      itemBuilder: (context, i) {
-        final t = tasks[i];
-        final start = DateTime.tryParse('${t['start_date'] ?? ''}');
-        final end = DateTime.tryParse('${t['due_date'] ?? t['end_date'] ?? ''}');
-        double left = 0;
-        double width = 1;
-        if (min != null && start != null && end != null) {
-          left = start.difference(min).inDays / span;
-          width = (end.difference(start).inDays / span).clamp(0.02, 1.0);
-        }
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                t['title']?.toString() ?? 'Task',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              Text(
-                '${formatDate(t['start_date'])} → ${formatDate(t['due_date'] ?? t['end_date'])}',
-                style: const TextStyle(color: AppTheme.muted, fontSize: 12),
-              ),
-              const SizedBox(height: 6),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final barLeft = left * constraints.maxWidth;
-                  final barWidth =
-                      (width * constraints.maxWidth).clamp(8.0, constraints.maxWidth);
-                  return SizedBox(
-                    height: 10,
-                    child: Stack(
-                      children: [
-                        Container(
-                          decoration: BoxDecoration(
-                            color: AppTheme.border,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                        Positioned(
-                          left: barLeft.clamp(0.0, constraints.maxWidth - 8),
-                          width: barWidth,
-                          top: 0,
-                          bottom: 0,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: AppTheme.accent,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _BoardTab extends StatelessWidget {
-  const _BoardTab({
-    required this.board,
-    required this.onOpen,
-    required this.onChangeStatus,
-  });
-
-  final Map<String, dynamic>? board;
-  final ValueChanged<String> onOpen;
-  final void Function(Map<String, dynamic> task, String status) onChangeStatus;
-
-  @override
-  Widget build(BuildContext context) {
-    final groups = (board?['groups'] is Map)
-        ? Map<String, dynamic>.from(board!['groups'] as Map)
-        : <String, dynamic>{};
-    return ListView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.all(12),
-      children: [
-        for (final col in PmsConstants.boardColumns)
-          SizedBox(
-            width: 260,
-            child: Card(
-              margin: const EdgeInsets.only(right: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Text(
-                      col.$2,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: Builder(
-                      builder: (context) {
-                        final items = (groups[col.$1] is List)
-                            ? (groups[col.$1] as List)
-                                .whereType<Map>()
-                                .map((e) => Map<String, dynamic>.from(e))
-                                .toList()
-                            : <Map<String, dynamic>>[];
-                        if (items.isEmpty) {
-                          return const Center(
-                            child: Text(
-                              'Empty',
-                              style: TextStyle(color: AppTheme.muted),
-                            ),
-                          );
-                        }
-                        return ListView.builder(
-                          padding: const EdgeInsets.all(8),
-                          itemCount: items.length,
-                          itemBuilder: (context, i) {
-                            final task = items[i];
-                            final id = idOf(task);
-                            return Card(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              child: ListTile(
-                                dense: true,
-                                title: Text(
-                                  task['title']?.toString() ?? 'Task',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Text('${task['current_progress'] ?? 0}%'),
-                                onTap: id == null ? null : () => onOpen(id),
-                                onLongPress: () async {
-                                  final picked = await showModalBottomSheet<String>(
-                                    context: context,
-                                    builder: (ctx) => SafeArea(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          for (final s
-                                              in PmsConstants.taskSettableStatuses)
-                                            ListTile(
-                                              title: Text(s.$2),
-                                              onTap: () => Navigator.pop(ctx, s.$1),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  );
-                                  if (picked != null) {
-                                    onChangeStatus(task, picked);
-                                  }
-                                },
-                              ),
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
       ],
     );
   }

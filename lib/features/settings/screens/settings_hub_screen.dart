@@ -6,6 +6,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/modern_widgets.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../utils/permissions.dart';
+import '../utils/user_management.dart';
 
 /// Mobile equivalent of React top-right Administration dropdown.
 class SettingsHubScreen extends StatelessWidget {
@@ -133,7 +134,10 @@ class SettingsHubScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        user?.displayRole ?? 'User',
+                        displayRoleLabelForUi(
+                          roleName: user?.roleName,
+                          role: user?.role,
+                        ),
                         style: AppTheme.bodySmall.copyWith(color: Colors.white.withValues(alpha: 0.85)),
                       ),
                       const SizedBox(height: 2),
@@ -165,17 +169,19 @@ class SettingsHubScreen extends StatelessWidget {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => context.go('/pms/templates'),
                 ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: AppIconBadge(
-                    icon: Icons.mail_rounded,
-                    color: AppTheme.colorAt(4),
+                if (perms.isSuperAdmin) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: AppIconBadge(
+                      icon: Icons.mail_rounded,
+                      color: AppTheme.colorAt(4),
+                    ),
+                    title: const Text('Notification settings'),
+                    subtitle: const Text('SMTP, templates, PMS preferences'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push('/pms/settings/app'),
                   ),
-                  title: const Text('App Settings'),
-                  subtitle: const Text('SMTP and email templates'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => context.push('/pms/settings/app'),
-                ),
+                ],
               ],
             ),
           ),

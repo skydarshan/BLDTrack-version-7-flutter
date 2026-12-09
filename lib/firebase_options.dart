@@ -36,7 +36,7 @@ class DefaultFirebaseOptions {
     projectId: String.fromEnvironment('FIREBASE_PROJECT_ID'),
     iosBundleId: String.fromEnvironment(
       'FIREBASE_IOS_BUNDLE_ID',
-      defaultValue: 'ai.bldtrack.avidus_product',
+      defaultValue: 'ai.bldtrack.avidusProduct',
     ),
   );
 }

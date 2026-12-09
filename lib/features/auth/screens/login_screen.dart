@@ -3,9 +3,9 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/config/api_config.dart';
+import '../../../core/ui/legal_links.dart';
 import '../../../core/config/staging_api_resolver.dart';
 import '../../../core/org/org_modules.dart';
-import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/form_validators.dart';
 import '../../../core/widgets/motion.dart';
 import '../../pms/widgets/pms_widgets.dart';
@@ -26,6 +26,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
   String? _apiError;
+  AutovalidateMode _autoValidate = AutovalidateMode.disabled;
 
   @override
   void dispose() {
@@ -37,7 +38,10 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
     setState(() => _apiError = null);
-    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      setState(() => _autoValidate = AutovalidateMode.always);
+      return;
+    }
 
     final auth = context.read<AuthProvider>();
     var ok = await auth.login(
@@ -57,21 +61,33 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!mounted) return;
 
     if (ok) {
+      final org = context.read<OrgSession>();
       try {
-        await context.read<OrgSession>().refresh();
+        await auth.refreshMe();
+        var loaded = await org.refresh();
+        if (!loaded || org.organization == null) {
+          loaded = await org.refresh();
+        }
       } catch (_) {}
       if (!mounted) return;
+      if (org.organization == null) {
+        setState(() => _apiError =
+            'Signed in but organization could not load. Check network and try again.');
+        return;
+      }
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Welcome back')));
-      final org = context.read<OrgSession>();
-      context.go(workspaceHomePath(org.workspace));
+      context.go(
+        postAuthLandingPath(
+          organization: org.organization,
+          preferredWorkspace: org.workspace,
+          accessibleWorkspaces: org.accessibleWorkspaces,
+        ),
+      );
     } else {
       final msg = auth.error ?? 'Login failed. Check your email and password.';
       setState(() => _apiError = msg);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: AppTheme.danger),
-      );
     }
   }
 
@@ -83,8 +99,10 @@ class _LoginScreenState extends State<LoginScreen> {
       animateEntrance: true,
       title: 'Sign in',
       subtitle: 'Use your organization admin or user account.',
+      footer: const AuthLegalFooter(),
       child: Form(
         key: _formKey,
+        autovalidateMode: _autoValidate,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

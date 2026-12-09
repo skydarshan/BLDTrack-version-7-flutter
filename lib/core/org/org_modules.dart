@@ -311,6 +311,88 @@ String workspaceHomePath(String workspace) {
   }
 }
 
+/// Parity with web `WORKSPACE_HUB_PATH` (`/dashboard`).
+const workspaceHubPath = '/workspace';
+
+const _workspaceHubMeta = {
+  'procurement': 'Requisitions, rate comparison, purchase orders, and DMR.',
+  'inventory': 'Stock, material issue, intersite transfer, and scrap.',
+  'project_management':
+      'Projects, tasks, templates, progress tracking, and daily reports.',
+};
+
+bool isWorkspaceHubPath(String path) {
+  final normalized = path.replaceAll(RegExp(r'/+$'), '');
+  return normalized == workspaceHubPath;
+}
+
+/// Where login / register should land — mirrors web `workspaceLandingPath`.
+String workspaceLandingPath(
+  Map<String, dynamic>? organization, {
+  List<String>? accessibleKeys,
+  String? preferredWorkspace,
+}) {
+  return postAuthLandingPath(
+    organization: organization,
+    preferredWorkspace: preferredWorkspace,
+    accessibleWorkspaces: accessibleKeys,
+  );
+}
+
+/// After auth: common hub when 2+ modules; else that module’s dashboard home.
+String postAuthLandingPath({
+  required Map<String, dynamic>? organization,
+  String? preferredWorkspace,
+  List<String>? accessibleWorkspaces,
+}) {
+  final enabled = getEnabledWorkspaces(organization);
+  if (enabled.isEmpty) return workspaceHomePath('procurement');
+
+  final allowed = accessibleWorkspaces != null
+      ? enabled.where((k) => accessibleWorkspaces.contains(k)).toList()
+      : List<String>.from(enabled);
+  if (allowed.isEmpty) return workspaceHomePath('procurement');
+  if (allowed.length == 1) return workspaceHomePath(allowed.first);
+  return workspaceHubPath;
+}
+
+/// Submodule labels for hub module cards (web `getEnabledSubmodules`).
+List<String> enabledSubmoduleLabels(
+  Map<String, dynamic>? organization,
+  String moduleKey,
+) {
+  final catalog = moduleCatalog[moduleKey] ?? const <String>[];
+  final modules = normalizeOrgModules(organization?['modules']);
+  final mod = modules[moduleKey];
+  final subs = mod is Map ? mod['submodules'] : null;
+  final subMap = subs is Map ? Map<String, dynamic>.from(subs) : <String, dynamic>{};
+  final anyOn = subMap.values.any((v) => v == true);
+  final keys = !anyOn
+      ? catalog
+      : catalog.where((k) => subMap[k] == true).toList();
+  return keys.map((k) => submoduleLabels[k] ?? k).toList();
+}
+
+/// Hub cards for org-enabled products the user may access.
+List<Map<String, String>> workspaceHubCards(
+  Map<String, dynamic>? organization, {
+  List<String>? accessibleKeys,
+}) {
+  final enabled = getEnabledWorkspaces(organization);
+  final keys = accessibleKeys != null
+      ? accessibleKeys.where((k) => enabled.contains(k)).toList()
+      : List<String>.from(enabled);
+  return [
+    for (final key in keys)
+      {
+        'key': key,
+        'label': workspaceLabels[key] ?? key,
+        'description': _workspaceHubMeta[key] ?? '',
+        'homePath': workspaceHomePath(key),
+      },
+  ];
+}
+
 Map<String, dynamic> buildApprovalPayload(int steps, String? step1, String? step2) {
   final n = steps.clamp(0, 2);
   final s1 = (step1 ?? '').trim();

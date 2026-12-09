@@ -5,6 +5,7 @@ import '../../../core/network/api_exception.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/widgets/sort_menu.dart';
 import '../../../core/utils/form_validation_helpers.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../pms/widgets/pms_widgets.dart';
@@ -188,26 +189,11 @@ class _VendorsScreenState extends State<VendorsScreen> {
         children: [
           Padding(
             padding: AppTheme.filterPadding,
-            child: TextField(
+            child: SettingsSearchField(
               controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _search = _searchCtrl.text.trim();
-                      _page = 1;
-                    });
-                    _load();
-                  },
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (v) {
+              onSearch: () {
                 setState(() {
-                  _search = v.trim();
+                  _search = _searchCtrl.text.trim();
                   _page = 1;
                 });
                 _load();
@@ -358,6 +344,10 @@ class _VendorFormSheetState extends State<_VendorFormSheet> {
   Future<void> _submit() async {
     _fieldErrors.clear();
     _fieldErrors.set('name', requiredText(_nameCtrl.text, 'Vendor name'));
+    _fieldErrors.set(
+      'phone',
+      validateIndiaPhoneList(_phoneCtrl.text, required: true),
+    );
     if (_fieldErrors.hasErrors) {
       setState(() {});
       showPmsSnack(context, _fieldErrors.messages.first, error: true);
@@ -426,8 +416,11 @@ class _VendorFormSheetState extends State<_VendorFormSheet> {
             TextFormField(
               controller: _phoneCtrl,
               keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
+              inputFormatters: [IndiaPhoneListInputFormatter()],
+              decoration: InputDecoration(
                 labelText: 'Phone numbers (comma-separated)',
+                errorText: _fieldErrors['phone'],
+                hintText: '10 digits each, e.g. 9876543210',
               ),
             ),
             const SizedBox(height: 8),

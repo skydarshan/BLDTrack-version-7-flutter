@@ -55,7 +55,7 @@ class AppTheme {
         : mq.viewPadding.bottom;
     return EdgeInsets.fromLTRB(
       spacePage,
-      spacePage,
+      spaceSm,
       spacePage,
       bottomSafe + spacePage,
     );

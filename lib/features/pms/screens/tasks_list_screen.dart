@@ -16,11 +16,25 @@ import '../utils/site_access.dart';
 import '../utils/site_options.dart';
 import '../widgets/pickers.dart';
 import '../widgets/pms_widgets.dart';
+import '../utils/project_task_navigation.dart';
 
 class TasksListScreen extends StatefulWidget {
-  const TasksListScreen({super.key, this.initialMine = false});
+  const TasksListScreen({
+    super.key,
+    this.initialMine = false,
+    this.fixedProjectId,
+    this.fixedProjectLabel = '',
+    this.canAddTask = false,
+    this.onAddTask,
+  });
 
   final bool initialMine;
+
+  /// When set, renders without [Scaffold] — for the project detail tab.
+  final String? fixedProjectId;
+  final String fixedProjectLabel;
+  final bool canAddTask;
+  final VoidCallback? onAddTask;
 
   @override
   State<TasksListScreen> createState() => _TasksListScreenState();
@@ -55,6 +69,9 @@ class _TasksListScreenState extends State<TasksListScreen> {
   String _sortOrder = 'desc';
   int _motion = 0;
 
+  bool get _embedded =>
+      widget.fixedProjectId != null && widget.fixedProjectId!.isNotEmpty;
+
   static const _sortChoices = [
     SortChoice(by: 'updatedAt', order: 'desc', label: 'Recently updated'),
     SortChoice(by: 'updatedAt', order: 'asc', label: 'Least recently updated'),
@@ -74,6 +91,7 @@ class _TasksListScreenState extends State<TasksListScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_embedded) return;
     final next = _siteFromRoute();
     if (!_bootstrapped || next == _routeSite) return;
     _routeSite = next;
@@ -97,10 +115,14 @@ class _TasksListScreenState extends State<TasksListScreen> {
   }
 
   Future<void> _bootstrap() async {
-    final routeSite = _siteFromRoute();
+    if (_embedded) {
+      _projectId = widget.fixedProjectId;
+      _projectLabel = widget.fixedProjectLabel;
+    }
+    final routeSite = _embedded ? null : _siteFromRoute();
     _routeSite = routeSite;
     _siteId = routeSite;
-    await _loadProjects();
+    if (!_embedded) await _loadProjects();
     if (!mounted) return;
     try {
       final sites = await loadSiteOptions(context);
@@ -288,52 +310,7 @@ class _TasksListScreenState extends State<TasksListScreen> {
       });
     }
 
-    return Scaffold(
-      extendBody: true,
-      appBar: ModernAppBar(
-        title: 'Tasks',
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: PressScale(
-              child: SegmentedButton<bool>(
-                style: ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  backgroundColor: WidgetStateProperty.resolveWith((states) {
-                    if (states.contains(WidgetState.selected)) {
-                      return Colors.white.withValues(alpha: 0.25);
-                    }
-                    return Colors.white.withValues(alpha: 0.12);
-                  }),
-                  foregroundColor: const WidgetStatePropertyAll(Colors.white),
-                ),
-                segments: const [
-                  ButtonSegment(value: false, label: Text('All')),
-                  ButtonSegment(value: true, label: Text('Mine')),
-                ],
-                selected: {_mine},
-                onSelectionChanged: (s) {
-                  setState(() => _mine = s.first);
-                  _load(reset: true);
-                },
-              ),
-            ),
-          ),
-        ],
-      ),
-      floatingActionButton: PressScale(
-        child: FloatingActionButton(
-          onPressed: () async {
-            final created = await context.push<bool>(
-              '/pms/tasks/new',
-              extra: _projectId,
-            );
-            if (created == true && mounted) _load(reset: true);
-          },
-          child: const Icon(Icons.add),
-        ),
-      ),
-      body: Column(
+    final content = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           StaggeredEntrance(
@@ -365,20 +342,39 @@ class _TasksListScreenState extends State<TasksListScreen> {
                     padding: AppTheme.chipRowPadding,
                     child: Row(
                       children: [
-                        PressScale(
-                          child: SegmentedButton<bool>(
-                            segments: const [
-                              ButtonSegment(value: false, label: Text('List')),
-                              ButtonSegment(value: true, label: Text('Board')),
-                            ],
-                            selected: {_boardView},
-                            onSelectionChanged: (selected) {
-                              setState(() => _boardView = selected.first);
-                              _load(reset: true);
-                            },
+                        if (_embedded)
+                          PressScale(
+                            child: SegmentedButton<bool>(
+                              style: ButtonStyle(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              segments: const [
+                                ButtonSegment(value: false, label: Text('All')),
+                                ButtonSegment(value: true, label: Text('Mine')),
+                              ],
+                              selected: {_mine},
+                              onSelectionChanged: (s) {
+                                setState(() => _mine = s.first);
+                                _load(reset: true);
+                              },
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
+                        if (_embedded) const SizedBox(width: 8),
+                        if (!_embedded)
+                          PressScale(
+                            child: SegmentedButton<bool>(
+                              segments: const [
+                                ButtonSegment(value: false, label: Text('List')),
+                                ButtonSegment(value: true, label: Text('Board')),
+                              ],
+                              selected: {_boardView},
+                              onSelectionChanged: (selected) {
+                                setState(() => _boardView = selected.first);
+                                _load(reset: true);
+                              },
+                            ),
+                          ),
+                        if (!_embedded) const SizedBox(width: 8),
                         PressScale(
                           child: SortMenuButton(
                             choices: _sortChoices,
@@ -393,67 +389,70 @@ class _TasksListScreenState extends State<TasksListScreen> {
                             },
                           ),
                         ),
-                        PressScale(
-                          child: FilterChip(
-                            label: Text(_siteId == null ? 'Site' : _siteLabel),
-                            selected: _siteId != null,
-                            onSelected: (_) async {
-                              final picked = await showOptionPicker(
-                                context,
-                                title: 'Site',
-                                options: [
-                                  const OptionItem(
-                                    value: '',
-                                    label: 'All sites',
-                                  ),
-                                  ..._sites,
-                                ],
-                                selected: _siteId ?? '',
-                              );
-                              if (picked == null || !mounted) return;
-                              setState(() {
-                                _siteId = picked.value.isEmpty
-                                    ? null
-                                    : picked.value;
-                                _siteLabel = picked.value.isEmpty
-                                    ? ''
-                                    : picked.label;
-                              });
-                              await _load(reset: true);
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        PressScale(
-                          child: FilterChip(
-                            label: Text(
-                              _projectId == null ? 'Project' : _projectLabel,
+                        if (!_embedded) ...[
+                          const SizedBox(width: 8),
+                          PressScale(
+                            child: FilterChip(
+                              label: Text(_siteId == null ? 'Site' : _siteLabel),
+                              selected: _siteId != null,
+                              onSelected: (_) async {
+                                final picked = await showOptionPicker(
+                                  context,
+                                  title: 'Site',
+                                  options: [
+                                    const OptionItem(
+                                      value: '',
+                                      label: 'All sites',
+                                    ),
+                                    ..._sites,
+                                  ],
+                                  selected: _siteId ?? '',
+                                );
+                                if (picked == null || !mounted) return;
+                                setState(() {
+                                  _siteId = picked.value.isEmpty
+                                      ? null
+                                      : picked.value;
+                                  _siteLabel = picked.value.isEmpty
+                                      ? ''
+                                      : picked.label;
+                                });
+                                await _load(reset: true);
+                              },
                             ),
-                            selected: _projectId != null,
-                            onSelected: (_) async {
-                              final picked = await showOptionPicker(
-                                context,
-                                title: 'Filter by project',
-                                options: [
-                                  const OptionItem(
-                                    value: '',
-                                    label: 'All projects',
-                                  ),
-                                  ..._projects,
-                                ],
-                                selected: _projectId ?? '',
-                              );
-                              if (picked == null) return;
-                              setState(() {
-                                _projectId = picked.value.isEmpty
-                                    ? null
-                                    : picked.value;
-                                _projectLabel = picked.label;
-                              });
-                              await _load(reset: true);
-                            },
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          PressScale(
+                            child: FilterChip(
+                              label: Text(
+                                _projectId == null ? 'Project' : _projectLabel,
+                              ),
+                              selected: _projectId != null,
+                              onSelected: (_) async {
+                                final picked = await showOptionPicker(
+                                  context,
+                                  title: 'Filter by project',
+                                  options: [
+                                    const OptionItem(
+                                      value: '',
+                                      label: 'All projects',
+                                    ),
+                                    ..._projects,
+                                  ],
+                                  selected: _projectId ?? '',
+                                );
+                                if (picked == null) return;
+                                setState(() {
+                                  _projectId = picked.value.isEmpty
+                                      ? null
+                                      : picked.value;
+                                  _projectLabel = picked.label;
+                                });
+                                await _load(reset: true);
+                              },
+                            ),
+                          ),
+                        ],
                         const SizedBox(width: 8),
                         PressScale(
                           child: FilterChip(
@@ -538,9 +537,22 @@ class _TasksListScreenState extends State<TasksListScreen> {
                     ? EntranceItem(
                         index: 0,
                         child: EmptyListBody(
-                          message: _search.trim().isEmpty && _siteId == null
-                              ? 'No tasks found'
-                              : 'No tasks match this search',
+                          message: _embedded &&
+                                  _search.trim().isEmpty &&
+                                  _status == null &&
+                                  !_mine
+                              ? 'No tasks in this project'
+                              : _search.trim().isEmpty && _siteId == null
+                                  ? 'No tasks found'
+                                  : 'No tasks match this search',
+                          icon: _embedded ? Icons.account_tree_outlined : Icons.inbox_rounded,
+                          subtitle: _embedded &&
+                                  _search.trim().isEmpty &&
+                                  _status == null &&
+                                  !_mine
+                              ? 'Build the work breakdown by adding top-level tasks, then nest sub-tasks under them.'
+                              : null,
+                          action: null,
                         ),
                       )
                     : ListView.builder(
@@ -579,13 +591,13 @@ class _TasksListScreenState extends State<TasksListScreen> {
                                   ),
                                   subtitle: Text(
                                     [
-                                      labelOf(t['project']),
+                                      if (!_embedded) labelOf(t['project']),
                                       '${t['current_progress'] ?? 0}%',
                                       PmsConstants.labelFor(
                                         PmsConstants.priorities,
                                         t['priority']?.toString(),
                                       ),
-                                    ].join(' · '),
+                                    ].where((s) => s.isNotEmpty).join(' · '),
                                   ),
                                   trailing: Row(
                                     mainAxisSize: MainAxisSize.min,
@@ -613,8 +625,63 @@ class _TasksListScreenState extends State<TasksListScreen> {
             ),
           ),
         ],
+      );
+
+    if (_embedded) return content;
+
+    return Scaffold(
+      extendBody: true,
+      appBar: ModernAppBar(
+        title: 'Tasks',
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: PressScale(
+              child: SegmentedButton<bool>(
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return Colors.white.withValues(alpha: 0.25);
+                    }
+                    return Colors.white.withValues(alpha: 0.12);
+                  }),
+                  foregroundColor: const WidgetStatePropertyAll(Colors.white),
+                ),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('All')),
+                  ButtonSegment(value: true, label: Text('Mine')),
+                ],
+                selected: {_mine},
+                onSelectionChanged: (s) {
+                  setState(() => _mine = s.first);
+                  _load(reset: true);
+                },
+              ),
+            ),
+          ),
+        ],
       ),
+      floatingActionButton: PressScale(
+        child: FloatingActionButton(
+          onPressed: _addTask,
+          child: const Icon(Icons.add),
+        ),
+      ),
+      body: content,
     );
+  }
+
+  Future<void> _addTask() async {
+    if (_embedded && widget.onAddTask != null) {
+      widget.onAddTask!();
+      return;
+    }
+    final projectId = _projectId ?? '';
+    final created = projectId.isNotEmpty
+        ? await openNewProjectTask(context, projectId)
+        : await context.push<bool>('/pms/tasks/new');
+    if (created == true && mounted) _load(reset: true);
   }
 
   Future<void> _changeBoardStatus(

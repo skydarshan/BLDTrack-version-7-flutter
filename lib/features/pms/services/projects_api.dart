@@ -202,9 +202,31 @@ class ProjectsApi {
         .toList();
   }
 
-  Future<Map<String, dynamic>> getTaskTimeline(String id) async {
+  Future<Map<String, dynamic>> getTaskTimeline(
+    String id, {
+    Map<String, dynamic>? placeFilter,
+  }) async {
     final res = await _client.get<Map<String, dynamic>>(
       '/projects/$id/tasks/timeline',
+      queryParameters: _clean(placeFilter),
+    );
+    return unwrapDataMap(res.data);
+  }
+
+  Future<Map<String, dynamic>> getCriticalPath(String id) async {
+    final res = await _client.get<Map<String, dynamic>>('/projects/$id/critical-path');
+    return unwrapDataMap(res.data);
+  }
+
+  Future<Map<String, dynamic>> baselineVariance(String id) async {
+    final res = await _client.get<Map<String, dynamic>>('/projects/$id/baselines/variance');
+    return unwrapDataMap(res.data);
+  }
+
+  Future<Map<String, dynamic>> takeBaseline(String id) async {
+    final res = await _client.post<Map<String, dynamic>>(
+      '/projects/$id/baselines',
+      data: const {},
     );
     return unwrapDataMap(res.data);
   }

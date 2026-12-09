@@ -1,0 +1,6 @@
+# Copy to firebase_release.properties (gitignored) before store build.
+# Values: Firebase Console → Project settings → Your apps → Android (ai.bldtrack.avidus_product)
+FIREBASE_API_KEY=
+FIREBASE_APP_ID=
+FIREBASE_MESSAGING_SENDER_ID=
+FIREBASE_PROJECT_ID=

@@ -3,9 +3,11 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/ui/legal_links.dart';
 import '../../../core/org/org_modules.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/form_validators.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../org/org_session.dart';
 import '../../org/widgets/module_entitlements_editor.dart';
 import '../../pms/widgets/pms_widgets.dart';
@@ -141,6 +143,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
           _showError(emailErr);
           return false;
         }
+      }
+      final contactPhoneErr = FormValidators.indiaPhoneOptional(
+        _contactPhoneController.text,
+        'Contact phone',
+      );
+      if (contactPhoneErr != null) {
+        _showError(contactPhoneErr);
+        return false;
       }
       return true;
     }
@@ -280,7 +290,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
         const SnackBar(content: Text('Organization registered successfully')),
       );
       final org = context.read<OrgSession>();
-      context.go(workspaceHomePath(org.workspace));
+      context.go(
+        postAuthLandingPath(
+          organization: org.organization,
+          preferredWorkspace: org.workspace,
+          accessibleWorkspaces: org.accessibleWorkspaces,
+        ),
+      );
     } else {
       _showError(auth.error ?? 'Registration failed');
     }
@@ -293,6 +309,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return AuthScaffold(
       title: 'Create organization',
       subtitle: 'Step $_step of 4 — same flow as the web app.',
+      footer: const AuthLegalFooter(),
       child: Form(
         key: _formKey,
         child: Column(
@@ -325,8 +342,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 controller: _adminPhoneController,
                 keyboardType: TextInputType.phone,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Phone number'),
-                validator: (v) => FormValidators.requiredField(v, 'Phone number'),
+                inputFormatters: indiaPhoneInputFormatters,
+                decoration: const InputDecoration(
+                  labelText: 'Phone number',
+                  hintText: '10-digit mobile number',
+                ),
+                validator: (v) => FormValidators.indiaPhone(v, 'Phone number'),
               ),
               const SizedBox(height: 14),
               TextFormField(
@@ -366,7 +387,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 controller: _contactPhoneController,
                 keyboardType: TextInputType.phone,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Contact phone (optional)'),
+                inputFormatters: indiaPhoneInputFormatters,
+                decoration: const InputDecoration(
+                  labelText: 'Contact phone (optional)',
+                  hintText: '10-digit mobile number',
+                ),
+                validator: (v) => FormValidators.indiaPhoneOptional(v, 'Contact phone'),
               ),
               const SizedBox(height: 14),
               TextFormField(

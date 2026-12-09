@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/ui/global_fab_visibility.dart';
+import '../../../core/utils/form_validators.dart';
 import '../../pms/widgets/pickers.dart';
 
 Map<String, String> emptyAddress() => {
@@ -230,14 +233,205 @@ void deferDisposeSheetControllers(
   });
 }
 
+/// Password field with show/hide eye and optional live strength indicator.
+class PasswordTextField extends StatefulWidget {
+  const PasswordTextField({
+    super.key,
+    required this.controller,
+    this.labelText,
+    this.errorText,
+    this.hintText,
+    this.validateStrength = false,
+    this.enabled = true,
+    this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final String? labelText;
+  final String? errorText;
+  final String? hintText;
+  final bool validateStrength;
+  final bool enabled;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  State<PasswordTextField> createState() => _PasswordTextFieldState();
+}
+
+class _PasswordTextFieldState extends State<PasswordTextField> {
+  bool _obscure = true;
+
+  void _toggleObscure() {
+    final selection = widget.controller.selection;
+    final text = widget.controller.text;
+    setState(() => _obscure = !_obscure);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (text != widget.controller.text) return;
+      widget.controller.value = widget.controller.value.copyWith(
+        selection: selection,
+        composing: TextRange.empty,
+      );
+    });
+  }
+
+  void _onTextChanged(String value) {
+    setState(() {});
+    widget.onChanged?.call(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = widget.controller.text;
+    Widget? strengthIcon;
+    if (widget.validateStrength && text.isNotEmpty) {
+      final err = FormValidators.strongPassword(text);
+      strengthIcon = Icon(
+        err == null ? Icons.check_circle_outline : Icons.cancel_outlined,
+        color: err == null ? const Color(0xFF16A34A) : const Color(0xFFDC2626),
+        size: 22,
+      );
+    }
+
+    return TextFormField(
+      controller: widget.controller,
+      enabled: widget.enabled,
+      obscureText: _obscure,
+      obscuringCharacter: '•',
+      autocorrect: false,
+      enableSuggestions: false,
+      // visiblePassword forces plain text on Android; use text when masked.
+      keyboardType:
+          _obscure ? TextInputType.text : TextInputType.visiblePassword,
+      onChanged: _onTextChanged,
+      decoration: InputDecoration(
+        labelText: widget.labelText,
+        errorText: widget.errorText,
+        hintText: widget.hintText,
+        prefixIcon: strengthIcon != null
+            ? Padding(
+                padding: const EdgeInsets.only(left: 8, right: 4),
+                child: strengthIcon,
+              )
+            : null,
+        prefixIconConstraints: strengthIcon != null
+            ? const BoxConstraints(minWidth: 40, minHeight: 40)
+            : null,
+        suffixIcon: IconButton(
+          onPressed: widget.enabled ? _toggleObscure : null,
+          tooltip: _obscure ? 'Show password' : 'Hide password',
+          style: IconButton.styleFrom(
+            foregroundColor: AppTheme.muted,
+            minimumSize: const Size(48, 48),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          icon: Icon(
+            _obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+            size: 22,
+          ),
+        ),
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: 48,
+          minHeight: 48,
+        ),
+      ),
+    );
+  }
+}
+
+Future<T?> showSettingsBottomSheet<T>(
+  BuildContext context, {
+  required Widget Function(BuildContext ctx) builder,
+}) async {
+  final fab = context.read<GlobalFabVisibility>();
+  fab.suppress();
+  try {
+    return await showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      builder: (ctx) => SafeArea(
+        bottom: false,
+        child: builder(ctx),
+      ),
+    );
+  } finally {
+    fab.unsuppress();
+  }
+}
+
+/// Masters list search — single left search icon; clear (×) on the right when typing.
+class SettingsSearchField extends StatefulWidget {
+  const SettingsSearchField({
+    super.key,
+    required this.controller,
+    required this.onSearch,
+    this.hintText = 'Search…',
+    this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final VoidCallback onSearch;
+  final String hintText;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  State<SettingsSearchField> createState() => _SettingsSearchFieldState();
+}
+
+class _SettingsSearchFieldState extends State<SettingsSearchField> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _onControllerChanged() => setState(() {});
+
+  void _clear() {
+    widget.controller.clear();
+    widget.onChanged?.call('');
+    widget.onSearch();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasText = widget.controller.text.trim().isNotEmpty;
+    return TextField(
+      controller: widget.controller,
+      textInputAction: TextInputAction.search,
+      onSubmitted: (_) => widget.onSearch(),
+      onChanged: widget.onChanged,
+      decoration: InputDecoration(
+        hintText: widget.hintText,
+        prefixIcon: const Icon(Icons.search),
+        suffixIcon: hasText
+            ? IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.close),
+                onPressed: _clear,
+              )
+            : null,
+      ),
+    );
+  }
+}
+
 Widget settingsPaginationRow({
   required int page,
   required int totalPages,
   required VoidCallback? onPrev,
   required VoidCallback? onNext,
 }) {
+  if (totalPages <= 1) return const SizedBox.shrink();
   return Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
+    padding: const EdgeInsets.only(top: 8, bottom: 16),
     child: Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [

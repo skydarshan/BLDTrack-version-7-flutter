@@ -97,26 +97,11 @@ class _AuditLogsScreenState extends State<AuditLogsScreen> {
         children: [
           Padding(
             padding: AppTheme.filterPadding,
-            child: TextField(
+            child: SettingsSearchField(
               controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _search = _searchCtrl.text.trim();
-                      _page = 1;
-                    });
-                    _load();
-                  },
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (v) {
+              onSearch: () {
                 setState(() {
-                  _search = v.trim();
+                  _search = _searchCtrl.text.trim();
                   _page = 1;
                 });
                 _load();

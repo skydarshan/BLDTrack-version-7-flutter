@@ -5,6 +5,8 @@ import '../../../core/network/api_exception.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/widgets/sort_menu.dart';
 import '../../../core/utils/form_validation_helpers.dart';
+import '../../../core/utils/form_validators.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../pms/widgets/pickers.dart';
@@ -134,10 +136,8 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
 
     final fieldErrors = FieldErrors();
     ModalRoute<dynamic>? sheetRoute;
-    final saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useRootNavigator: true,
+    final saved = await showSettingsBottomSheet<bool>(
+      context,
       builder: (ctx) {
         sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
@@ -203,16 +203,27 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
                     TextFormField(
                       controller: phoneCtrl,
                       keyboardType: TextInputType.phone,
+                      inputFormatters: indiaPhoneInputFormatters,
                       decoration: InputDecoration(
                         labelText: 'Phone *',
                         errorText: fieldErrors['phone'],
+                        hintText: '10-digit mobile number',
                       ),
                     ),
                     const SizedBox(height: 8),
                     TextFormField(
                       controller: emailCtrl,
                       keyboardType: TextInputType.emailAddress,
-                      decoration: const InputDecoration(labelText: 'Email'),
+                      decoration: InputDecoration(
+                        labelText: 'Email',
+                        errorText: fieldErrors['email'],
+                      ),
+                      onChanged: (_) => setLocal(() {
+                        fieldErrors.set(
+                          'email',
+                          FormValidators.emailOptional(emailCtrl.text),
+                        );
+                      }),
                     ),
                     const SizedBox(height: 8),
                     TextFormField(
@@ -231,7 +242,14 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
                         fieldErrors.clear();
                         fieldErrors.set('name', requiredText(nameCtrl.text, 'Name'));
                         fieldErrors.set('contact', requiredText(contactCtrl.text, 'Contact person'));
-                        fieldErrors.set('phone', requiredText(phoneCtrl.text, 'Phone'));
+                        fieldErrors.set(
+                          'phone',
+                          FormValidators.indiaPhone(phoneCtrl.text, 'Phone number'),
+                        );
+                        fieldErrors.set(
+                          'email',
+                          FormValidators.emailOptional(emailCtrl.text),
+                        );
                         if (fieldErrors.hasErrors) {
                           setLocal(() {});
                           showPmsSnack(context, fieldErrors.messages.first, error: true);
@@ -386,26 +404,11 @@ class _ContractorsScreenState extends State<ContractorsScreen> {
         children: [
           Padding(
             padding: AppTheme.filterPadding,
-            child: TextField(
+            child: SettingsSearchField(
               controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _search = _searchCtrl.text.trim();
-                      _page = 1;
-                    });
-                    _load();
-                  },
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (v) {
+              onSearch: () {
                 setState(() {
-                  _search = v.trim();
+                  _search = _searchCtrl.text.trim();
                   _page = 1;
                 });
                 _load();

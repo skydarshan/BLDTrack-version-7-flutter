@@ -22,6 +22,11 @@ class FieldErrors {
 
   List<String> get messages => _map.values.toList();
 
+  List<String> messagesExceptKeys(Set<String> keys) => [
+        for (final e in _map.entries)
+          if (!keys.contains(e.key)) e.value,
+      ];
+
   String get summary => messages.join('\n');
 }
 
@@ -87,6 +92,7 @@ String? _mapApiFieldKey(String field) {
     'email': 'email',
     'password': 'password',
     'name': 'name',
+    'address': 'address',
     'phone': 'phone',
     'structure_nodes': 'structure',
     'floor_level': 'structure',

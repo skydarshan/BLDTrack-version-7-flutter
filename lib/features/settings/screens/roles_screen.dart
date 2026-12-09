@@ -12,6 +12,7 @@ import '../../pms/utils/structure_access.dart';
 import '../../pms/widgets/pms_widgets.dart';
 import '../services/settings_apis.dart';
 import '../utils/permissions.dart';
+import '../utils/user_management.dart';
 import 'settings_form_widgets.dart';
 
 const _defaultModules = [
@@ -193,11 +194,6 @@ class _RolesScreenState extends State<RolesScreen> {
 
   Permissions get _perms => Permissions(context.read<AuthProvider>().user);
 
-  bool _isSuperAdminRole(Map<String, dynamic> role) {
-    final name = (role['name']?.toString() ?? '').trim().toLowerCase();
-    return name == 'super admin';
-  }
-
   @override
   void initState() {
     super.initState();
@@ -252,7 +248,7 @@ class _RolesScreenState extends State<RolesScreen> {
       });
       if (!mounted) return;
       setState(() {
-        _items = res.items;
+        _items = filterRolesForManagement(res.items);
         _pagination = res.pagination;
         _loading = false;
       });
@@ -337,7 +333,7 @@ class _RolesScreenState extends State<RolesScreen> {
 
   Future<void> _openForm({Map<String, dynamic>? row}) async {
     final isEdit = row != null;
-    if (isEdit && _isSuperAdminRole(row)) {
+    if (isEdit && isSuperAdminRole(row)) {
       showPmsSnack(context, 'Super Admin role cannot be edited', error: true);
       return;
     }
@@ -363,10 +359,8 @@ class _RolesScreenState extends State<RolesScreen> {
     final fieldErrors = FieldErrors();
 
     ModalRoute<dynamic>? sheetRoute;
-    final saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useRootNavigator: true,
+    final saved = await showSettingsBottomSheet<bool>(
+      context,
       builder: (ctx) {
         sheetRoute ??= ModalRoute.of(ctx);
         return StatefulBuilder(
@@ -610,7 +604,7 @@ class _RolesScreenState extends State<RolesScreen> {
   }
 
   Future<void> _delete(Map<String, dynamic> row) async {
-    if (_isSuperAdminRole(row)) {
+    if (isSuperAdminRole(row)) {
       showPmsSnack(context, 'Super Admin role cannot be deleted', error: true);
       return;
     }
@@ -670,26 +664,11 @@ class _RolesScreenState extends State<RolesScreen> {
         children: [
           Padding(
             padding: AppTheme.filterPadding,
-            child: TextField(
+            child: SettingsSearchField(
               controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _search = _searchCtrl.text.trim();
-                      _page = 1;
-                    });
-                    _load();
-                  },
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (v) {
+              onSearch: () {
                 setState(() {
-                  _search = v.trim();
+                  _search = _searchCtrl.text.trim();
                   _page = 1;
                 });
                 _load();
@@ -732,7 +711,6 @@ class _RolesScreenState extends State<RolesScreen> {
                               );
                             }
                             final row = _items[i];
-                            final isSa = _isSuperAdminRole(row);
                             final permsCount =
                                 (row['modulePermissions'] is List)
                                     ? (row['modulePermissions'] as List).length
@@ -748,9 +726,7 @@ class _RolesScreenState extends State<RolesScreen> {
                                     '$permsCount modules',
                                   ].join(' · '),
                                 ),
-                                trailing: isSa
-                                    ? const Chip(label: Text('Protected'))
-                                    : PopupMenuButton<String>(
+                                trailing: PopupMenuButton<String>(
                                         onSelected: (v) {
                                           if (v == 'edit') _openForm(row: row);
                                           if (v == 'delete') _delete(row);
@@ -777,7 +753,7 @@ class _RolesScreenState extends State<RolesScreen> {
                                             ),
                                         ],
                                       ),
-                                onTap: isSa ? null : () => _openForm(row: row),
+                                onTap: () => _openForm(row: row),
                               ),
                             );
                           },

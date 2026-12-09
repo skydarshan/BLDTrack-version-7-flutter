@@ -5,8 +5,26 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 LIVE_API="${API_BASE_URL:-https://api.bldtrack.ai}"
-BUILD_NAME="${BUILD_NAME:-1.0.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-1}"
+BUILD_NAME="${BUILD_NAME:-1.0.11}"
+BUILD_NUMBER="${BUILD_NUMBER:-29}"
+
+DEFINES=(--dart-define=API_BASE_URL="$LIVE_API")
+if [[ -f firebase_release.properties ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source firebase_release.properties
+  set +a
+fi
+for key in FIREBASE_API_KEY FIREBASE_APP_ID FIREBASE_MESSAGING_SENDER_ID FIREBASE_PROJECT_ID; do
+  val="${!key:-}"
+  if [[ -n "$val" ]]; then
+    DEFINES+=(--dart-define="${key}=${val}")
+  fi
+done
+
+if [[ ! -f android/app/google-services.json ]]; then
+  echo "WARN: android/app/google-services.json missing — add from Firebase Console"
+fi
 
 echo "==> Live API: ${LIVE_API}"
 echo "==> Version: ${BUILD_NAME}+${BUILD_NUMBER}"
@@ -23,7 +41,7 @@ flutter build appbundle \
   --release \
   --build-name="$BUILD_NAME" \
   --build-number="$BUILD_NUMBER" \
-  --dart-define=API_BASE_URL="$LIVE_API"
+  "${DEFINES[@]}"
 
 AAB="build/app/outputs/bundle/release/app-release.aab"
 echo "Android AAB: $AAB"
@@ -34,6 +52,7 @@ if [[ "$(uname)" == "Darwin" ]]; then
     --release \
     --build-name="$BUILD_NAME" \
     --build-number="$BUILD_NUMBER" \
+    --export-options-plist=ios/ExportOptions.plist \
     --dart-define=API_BASE_URL="$LIVE_API" \
     || echo "WARN: iOS IPA build needs Team ID / certificates. Open ios/Runner.xcworkspace in Xcode → Signing & Capabilities."
   echo "If successful, IPA under: build/ios/ipa/"

@@ -56,6 +56,8 @@ flutter build ipa --release --dart-define=API_BASE_URL=https://api.bldtrack.ai
 
 5. Upload via Xcode Organizer or Transporter → TestFlight → add testers
 
+**Windows:** IPA build is not supported locally. From the repo root run `.\build-ios-release.ps1` — it writes `BldTrack-iOS-RELEASE-MAC.sh` on your Desktop for a Mac. Or use GitHub Actions workflow `.github/workflows/ios-testflight.yml` (needs signing secrets).
+
 ---
 
 ## Checklist before inviting testers

@@ -5,6 +5,8 @@ import '../../../core/network/api_exception.dart';
 import '../../../core/network/api_helpers.dart';
 import '../../../core/widgets/sort_menu.dart';
 import '../../../core/utils/form_validation_helpers.dart';
+import '../../../core/utils/form_validators.dart';
+import '../../../core/utils/phone_input.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../pms/widgets/pms_widgets.dart';
@@ -162,9 +164,11 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
                 TextFormField(
                   controller: phoneCtrl,
                   keyboardType: TextInputType.phone,
+                  inputFormatters: indiaPhoneInputFormatters,
                   decoration: InputDecoration(
                     labelText: 'Phone number *',
                     errorText: fieldErrors['phone'],
+                    hintText: '10-digit mobile number',
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -190,8 +194,15 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
                     fieldErrors.set('name', requiredText(nameCtrl.text, 'Company name'));
                     fieldErrors.set('code', requiredText(codeCtrl.text, 'Company code'));
                     fieldErrors.set('pan', requiredText(panCtrl.text, 'PAN number'));
-                    final phone = int.tryParse(phoneCtrl.text.replaceAll(RegExp(r'\D'), ''));
-                    fieldErrors.set('phone', phone == null ? 'Phone number is required' : null);
+                    final phoneErr = FormValidators.indiaPhone(
+                      phoneCtrl.text,
+                      'Phone number',
+                    );
+                    fieldErrors.set('phone', phoneErr);
+                    final phoneDigits = FormValidators.indiaPhoneDigitsOrNull(phoneCtrl.text);
+                    final phone = phoneDigits == null
+                        ? null
+                        : int.tryParse(phoneDigits);
                     if (fieldErrors.hasErrors) {
                       setLocal(() {});
                       showPmsSnack(context, fieldErrors.messages.first, error: true);
@@ -311,26 +322,11 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
         children: [
           Padding(
             padding: AppTheme.filterPadding,
-            child: TextField(
+            child: SettingsSearchField(
               controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _search = _searchCtrl.text.trim();
-                      _page = 1;
-                    });
-                    _load();
-                  },
-                ),
-              ),
-              textInputAction: TextInputAction.search,
-              onSubmitted: (v) {
+              onSearch: () {
                 setState(() {
-                  _search = v.trim();
+                  _search = _searchCtrl.text.trim();
                   _page = 1;
                 });
                 _load();
